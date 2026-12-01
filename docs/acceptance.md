@@ -14,4 +14,4 @@ Each row is judged on the running product on this Mac. Status: `pass` / `fail` /
 | A8 | From Claude Code via MCP I can list chats, read a thread, create a draft; a send to a `confirm` contact lands in the review queue instead of going out | todo |
 | A9 | Switching the drafter backend (claude / codex / ollama) in config changes which model writes drafts, with no code change | todo |
 | A10 | `axbridge discord read` prints the messages of the open Discord DM | todo |
-| A11 | Instagram DMs (path pending decision) | todo |
+| A11 | Instagram DMs in a signed-in Brave window: `axbridge instagram` lists threads, reads the open thread, sends to a chat I name | todo |
