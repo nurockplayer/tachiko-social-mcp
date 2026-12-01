@@ -11,5 +11,5 @@ Personal AI messaging assistant. Read `docs/architecture.md` first; acceptance r
 
 ## Layout and commands
 
-- `connectors/macos-ax/` — Swift package `axbridge` (macOS Accessibility driver for LINE.app and Discord.app). Build: `nice -n 15 swift build -c release --package-path connectors/macos-ax`. Tests: `nice -n 15 swift test --package-path connectors/macos-ax` (parsers only; live AX checks are manual commands documented in its README).
+- `connectors/macos-ax/` — Swift package `axbridge` (macOS Accessibility driver for LINE.app and Discord.app). Build: `connectors/macos-ax/scripts/build.sh` (release binary at `connectors/macos-ax/.build/release/axbridge`). Tests: `connectors/macos-ax/scripts/test.sh` (parsers only; live AX checks are manual commands documented in its README).
 - `app/` — TypeScript hub (Node 24, pnpm): store, watcher, drafter, policy, web UI, MCP server. Tests: `pnpm -C app test` (vitest).

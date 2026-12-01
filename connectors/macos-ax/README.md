@@ -6,7 +6,7 @@ the process launching the CLI. Build and test with Swift 6 or newer. LINE
 parsing uses the English AX labels.
 
 ```sh
-tachi-run --host -- nice -n 15 swift build -c release --package-path connectors/macos-ax
+tachi-run --host -- connectors/macos-ax/scripts/build.sh
 tachi-run --host -- connectors/macos-ax/scripts/test.sh
 AXBRIDGE=connectors/macos-ax/.build/release/axbridge
 ```
