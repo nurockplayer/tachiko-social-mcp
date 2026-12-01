@@ -182,7 +182,7 @@ export class Watcher {
         for (const chat of chats) {
           const prior = this.previous.get(chat.name);
           if (chat.unread > 0 && (
-            !prior || prior.preview !== chat.preview || prior.time !== chat.time || prior.unread !== chat.unread
+            !prior || prior.preview !== chat.preview || prior.time !== chat.time || chat.unread > prior.unread
           )) changed.add(chat.name);
         }
       }

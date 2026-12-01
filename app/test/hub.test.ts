@@ -63,7 +63,7 @@ async function apiFor(hub: Hub, approvers: string[] = []) {
   };
 }
 
-it('baselines, caches one preview and drafts once without opening LINE', async () => {
+it('baselines, drafts once for a new preview, and ignores an unread decrease without opening LINE', async () => {
   const { watcher, hub, store, backend, connector } = setup();
   await watcher.poll();
   expect(store.chats()).toHaveLength(2);
@@ -72,14 +72,16 @@ it('baselines, caches one preview and drafts once without opening LINE', async (
   expect(backend).not.toHaveBeenCalled();
 
   arrive(connector, 'Contact A');
+  connector.chats[0].unread = 2;
   await watcher.poll();
+  connector.chats[0].unread = 1;
   await watcher.poll();
   expect(hub.thread('Contact A')).toEqual([
     expect.objectContaining({ text: 'Meet at the park?', direction: 'in', date: null }),
   ]);
   expect(hub.thread('Contact B')).toEqual([]);
   expect(store.drafts()).toEqual([expect.objectContaining({ ...reply, status: 'pending', revision: 1 })]);
-  expect(store.chats()[0]).toMatchObject({ name: 'Contact A', pending_drafts: 1 });
+  expect(store.chats()[0]).toMatchObject({ name: 'Contact A', unread: 1, pending_drafts: 1 });
   expect(backend).toHaveBeenCalledExactlyOnceWith({
     profile: '', recent: [{ direction: 'in', text: 'Meet at the park?' }], examples: [],
   });
