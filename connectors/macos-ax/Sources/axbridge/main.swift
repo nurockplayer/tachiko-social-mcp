@@ -1,6 +1,7 @@
 import Foundation
 
 private struct Chats: Encodable { let chats: [LineChat] }
+private struct Notifications: Encodable { let notifications: [DeliveredNotification] }
 private struct Messages: Encodable {
     let chat: String
     let messages: [LineMessage]
@@ -8,6 +9,7 @@ private struct Messages: Encodable {
 
 private let usage = """
 Usage: axbridge line chats | line read --chat <name> [--limit N] | line send --chat <name> | discord read
+       axbridge notifications [--since <unix seconds>] [--app line|discord]
 """
 
 private func writeJSON(_ value: some Encodable, to stream: FileHandle = .standardOutput) throws {
@@ -17,6 +19,28 @@ private func writeJSON(_ value: some Encodable, to stream: FileHandle = .standar
 
 @MainActor
 private func run(_ args: [String]) async throws {
+    if args.first == "notifications" {
+        var since: Double?
+        var platform: NotificationPlatform?
+        var options = args.dropFirst()
+        while let option = options.popFirst() {
+            guard let value = options.popFirst() else { throw BridgeError(usage) }
+            switch option {
+            case "--since" where since == nil:
+                guard let timestamp = Double(value), timestamp.isFinite
+                else { throw BridgeError("--since requires Unix seconds") }
+                since = timestamp
+            case "--app" where platform == nil:
+                guard let selected = NotificationPlatform(rawValue: value)
+                else { throw BridgeError("--app requires line or discord") }
+                platform = selected
+            default:
+                throw BridgeError(usage)
+            }
+        }
+        try writeJSON(Notifications(notifications: readNotifications(since: since, platform: platform)))
+        return
+    }
     switch args {
     case ["line", "chats"]:
         try await writeJSON(Chats(chats: Line().chats()))

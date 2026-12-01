@@ -17,6 +17,7 @@ AXBRIDGE=connectors/macos-ax/.build/release/axbridge
 | `axbridge line read --chat <name> [--limit N]` | `chat` and loaded `messages` oldest first, with `sender`, `text`, `time`, `date`, `direction`, `read` |
 | `axbridge line send --chat <name>` | Reads UTF-8 text from stdin and returns `{"ok":true}` |
 | `axbridge discord read` | `channelId` and loaded `messages` with `id`, `sender`, `text`, `time` |
+| `axbridge notifications [--since <unix seconds>] [--app line\|discord]` | `notifications` with `platform`, `title`, `subtitle`, `body`, `threadId`, `messageId`, `deliveredAt`, and `recordId` |
 
 Failures exit nonzero with a JSON `error` on stderr. LINE list and read commands
 report `Accessibility` or `Vision OCR` on stderr and keep JSON on stdout.
@@ -34,6 +35,22 @@ keeps running. The OCR fallback reads only the visible region of the requested
 window in memory. It requires macOS 14 or newer and Screen Recording permission.
 OCR infers message direction from the layout and uses the chat name for
 incoming messages.
+
+LINE send activates LINE, raises the requested chat, and restores the
+previously frontmost app after sending. It refuses to replace a composer draft.
+
+`notifications` reads the local Notification Center database in read-only
+mode. It leaves app focus and chat read state alone. It returns delivered
+rows oldest first, and `--since` includes the given Unix timestamp. Discord
+message notifications include channel and message IDs as strings. LINE
+notification records use null IDs and preserve the title and body as shown
+in the notification.
+
+On the development Mac, 10 LINE notifications had four distinct titles.
+None had a subtitle, thread ID, or a body that began with a sender-style
+`name: ` prefix. The AX chat list and search exposed no comparable rows
+for those titles during the check. Exact 1:1 title matching and group
+title and sender formatting remain unconfirmed.
 
 ## Manual live checks
 

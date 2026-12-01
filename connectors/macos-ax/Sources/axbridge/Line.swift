@@ -10,12 +10,6 @@ struct Line {
         app = AXUIElementCreateApplication(process.processIdentifier)
     }
 
-    private func mainWindow() throws -> AXUIElement {
-        guard let window = app.windows.first(where: { $0.title == "LINE" })
-        else { throw BridgeError("Open LINE’s main window") }
-        return window
-    }
-
     private func window(_ title: String) -> AXUIElement? {
         app.windows.first { $0.title == title }
     }
@@ -110,10 +104,15 @@ struct Line {
         return chats
     }
 
-    private func chatWindow(_ name: String) throws -> AXUIElement {
-        if let open = app.windows.first(where: { $0.title == name }) { return open }
-        let main = try mainWindow()
-        guard let search = main.descendants(stopAtLists: true).first(where: { $0.role == "AXTextField" })
+    private func chatWindow(_ name: String, reopen: Bool = false) throws -> AXUIElement {
+        if !reopen, let open = window(name) { return open }
+        func searchField() -> (AXUIElement, AXUIElement)? {
+            guard let main = window("LINE"),
+                  let search = main.descendants(stopAtLists: true).first(where: { $0.role == "AXTextField" })
+            else { return nil }
+            return (main, search)
+        }
+        guard let (main, search) = try searchField() ?? recover("LINE", read: searchField)
         else { throw BridgeError("LINE search field is unavailable") }
         let previous = search.value
         try search.set("AXValue", name as CFString, "Search LINE chats")
@@ -123,7 +122,8 @@ struct Line {
             else { throw BridgeError("LINE search returned no exact chat match") }
             try hit.perform("AXPress", "Open LINE chat")
             allowUIUpdate()
-            guard let open = app.windows.first(where: { $0.title == name })
+            let matches = app.windows.filter { $0.title == name }
+            guard let open = matches.first(where: { composer(in: $0) != nil }) ?? matches.first
             else { throw BridgeError("LINE did not open the requested chat window") }
             return open
         }
@@ -213,28 +213,36 @@ struct Line {
         return try result.get()
     }
 
+    private func composer(in target: AXUIElement) -> AXUIElement? {
+        target.descendants(stopAtLists: true).first { $0.role == "AXTextArea" }
+    }
+
     func send(_ name: String, text: String) throws {
         let previous = NSWorkspace.shared.frontmostApplication
-        defer {
-            if process.isActive, let previous, previous.processIdentifier != process.processIdentifier {
-                previous.activate()
-            }
+        defer { restoreFocus(previous) }
+        process.activate()
+        allowUIUpdate()
+        guard process.isActive else { throw BridgeError("Could not activate LINE") }
+
+        var target = try chatWindow(name)
+        try target.perform("AXRaise", "Raise requested LINE chat")
+        allowUIUpdate()
+        if composer(in: target) == nil {
+            target = try chatWindow(name, reopen: true)
+            try target.perform("AXRaise", "Raise reopened LINE chat")
+            allowUIUpdate()
         }
-        let window = try chatWindow(name)
-        guard let composer = window.descendants(stopAtLists: true).first(where: { $0.role == "AXTextArea" })
+        guard let composer = composer(in: target), let draft: String = composer.attribute("AXValue")
         else { throw BridgeError("LINE composer is unavailable") }
-        guard composer.value.isEmpty else { throw BridgeError("LINE composer already contains a draft") }
+        guard draft.isEmpty else { throw BridgeError("LINE composer already contains a draft") }
         try composer.set("AXValue", text as CFString, "Fill LINE composer")
         guard composer.value == text else { throw BridgeError("LINE composer did not accept the full message") }
 
-        if let button = window.descendants(stopAtLists: true).first(where: {
+        if let button = target.descendants(stopAtLists: true).first(where: {
             $0.role == "AXButton" && $0.title == "Send"
         }) {
             try button.perform("AXPress", "Send LINE message")
         } else {
-            try window.perform("AXRaise", "Raise requested LINE chat")
-            process.activate()
-            allowUIUpdate()
             try composer.set("AXFocused", kCFBooleanTrue, "Focus LINE composer")
             guard process.isActive, let focused: AXUIElement = app.attribute("AXFocusedUIElement"),
                   CFEqual(focused, composer), composer.value == text

@@ -49,4 +49,29 @@ struct ParserTests {
         #expect(parseDiscordMessageID("message-content-456") == nil)
         #expect(parseDiscordMessageID("chat-messages-123-456-extra") == nil)
     }
+
+    @Test func LineNotificationKeepsTitleAndBody() throws {
+        let data = try PropertyListSerialization.data(fromPropertyList: [
+            "req": ["titl": "Example Sender", "body": "First line\nsecond line", "iden": "123"]
+        ], format: .binary, options: 0)
+        let notification = try parseNotification(data, platform: .line, deliveredAt: 1_800_000_000, recordId: 8)
+        #expect(notification == DeliveredNotification(platform: .line, title: "Example Sender",
+                subtitle: nil, body: "First line\nsecond line", threadId: nil, messageId: nil,
+                deliveredAt: 1_800_000_000, recordId: 8))
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(notification)) as? [String: Any]
+        #expect(json?["subtitle"] is NSNull)
+        #expect(json?["threadId"] is NSNull)
+        #expect(json?["messageId"] is NSNull)
+    }
+
+    @Test func DiscordNotificationKeepsStringIDs() throws {
+        let data = try PropertyListSerialization.data(fromPropertyList: [
+            "req": ["titl": "Example Sender", "subt": "Example Channel", "body": "Hello",
+                    "thre": "1234567890123456789", "iden": "9876543210123456789"]
+        ], format: .binary, options: 0)
+        let notification = try parseNotification(data, platform: .discord, deliveredAt: 1_800_000_001, recordId: 9)
+        #expect(notification == DeliveredNotification(platform: .discord, title: "Example Sender",
+                subtitle: "Example Channel", body: "Hello", threadId: "1234567890123456789",
+                messageId: "9876543210123456789", deliveredAt: 1_800_000_001, recordId: 9))
+    }
 }
