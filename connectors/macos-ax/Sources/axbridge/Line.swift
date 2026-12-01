@@ -1,0 +1,351 @@
+import AppKit
+import ApplicationServices
+
+struct Line {
+    let process: NSRunningApplication
+    let app: AXUIElement
+
+    init() throws {
+        process = try runningApp("jp.naver.line.mac", "LINE")
+        app = AXUIElementCreateApplication(process.processIdentifier)
+    }
+
+    private func window(_ title: String) -> AXUIElement? {
+        app.windows.first { $0.title == title }
+    }
+
+    private func list(in window: AXUIElement) -> AXUIElement? {
+        window.descendants(stopAtLists: true).first { $0.role == "AXList" }
+    }
+
+    private func recover<T>(_ title: String, read: () -> T?) throws -> T? {
+        for key in ["AXEnhancedUserInterface", "AXManualAccessibility"] {
+            let original = (app.attribute(key) as Bool?) ?? false
+            if AXUIElementSetAttributeValue(app, key as CFString,
+                                            original ? kCFBooleanFalse : kCFBooleanTrue) == .success {
+                allowUIUpdate()
+                if let result = read() { return result }
+                try app.set(key, original ? kCFBooleanTrue : kCFBooleanFalse, "Restore LINE accessibility setting")
+                allowUIUpdate()
+                if let result = read() { return result }
+            }
+        }
+
+        process.hide()
+        allowUIUpdate()
+        process.unhide()
+        process.activate()
+        allowUIUpdate()
+        if let result = read() { return result }
+
+        if let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first,
+           let item = AXUIElementCreateApplication(dock.processIdentifier).descendants().first(where: {
+               $0.role == "AXDockItem" && $0.title == "LINE"
+           }) {
+            if let close: AXUIElement = window("LINE")?.attribute("AXCloseButton") {
+                _ = AXUIElementPerformAction(close, "AXPress" as CFString)
+                allowUIUpdate()
+            }
+            _ = AXUIElementPerformAction(item, "AXPress" as CFString)
+            process.activate()
+            allowUIUpdate()
+            if let result = read() { return result }
+        }
+
+        if let target = window(title), let original: AXValue = target.attribute("AXSize") {
+            var size = CGSize.zero
+            if AXValueGetValue(original, .cgSize, &size) {
+                size.width += 1
+                if let changed = AXValueCreate(.cgSize, &size),
+                   AXUIElementSetAttributeValue(target, "AXSize" as CFString, changed) == .success {
+                    allowUIUpdate()
+                    try target.set("AXSize", original, "Restore LINE window size")
+                    allowUIUpdate()
+                    return read()
+                }
+            }
+        }
+        return nil
+    }
+
+    private func restoreFocus(_ previous: NSRunningApplication?) {
+        if process.isActive, let previous, previous != process { previous.activate() }
+    }
+
+    private func visibleChats() -> [LineChat]? {
+        guard let window = window("LINE"), let list = list(in: window), let viewport = list.frame,
+              let rows: [AXUIElement] = list.attribute("AXChildren") else { return nil }
+        let chats = rows.compactMap { row -> LineChat? in
+            let role = row.role
+            guard role == "AXRow" || role == "AXButton",
+                  let frame = row.frame, frame.intersects(viewport) else { return nil }
+            let label = role == "AXRow" ? row.children.first?.title ?? "" : row.title
+            return parseLineChat(label)
+        }
+        return chats.isEmpty && !rows.isEmpty ? nil : chats
+    }
+
+    @MainActor
+    func chats() async throws -> [LineChat] {
+        let previous = NSWorkspace.shared.frontmostApplication
+        defer { restoreFocus(previous) }
+        if let chats = try visibleChats() ?? recover("LINE", read: visibleChats) {
+            reportPath("chats", "Accessibility")
+            return chats
+        }
+        let target = window("LINE")
+        let viewport = target.flatMap { list(in: $0)?.frame }
+        let text = try await lineWindowText(process: process, window: target, title: "LINE") { frame in
+            viewport ?? CGRect(x: frame.minX + 62, y: frame.minY + 112,
+                               width: frame.width - 62, height: frame.height - 112)
+        }
+        let chats = try recognizeLineChats(text)
+        reportPath("chats", "Vision OCR")
+        return chats
+    }
+
+    private func chatWindow(_ name: String, verifyRecipient: Bool = false) throws -> AXUIElement {
+        let open = app.windows.filter { $0.title == name }
+        if !verifyRecipient, let existing = open.first { return existing }
+        if verifyRecipient, open.count > 1 { throw BridgeError("Multiple open LINE chats have that name") }
+        func searchField() -> (AXUIElement, AXUIElement)? {
+            guard let main = window("LINE"),
+                  let search = main.descendants(stopAtLists: true).first(where: { $0.role == "AXTextField" })
+            else { return nil }
+            return (main, search)
+        }
+        guard let (main, search) = try searchField() ?? recover("LINE", read: searchField)
+        else { throw BridgeError("LINE search field is unavailable") }
+        let scope: AXUIElement
+        if verifyRecipient {
+            guard let searchPane: AXUIElement = search.attribute("AXParent")
+            else { throw BridgeError("Cannot verify LINE search results") }
+            scope = searchPane
+            try main.perform("AXRaise", "Raise LINE search window")
+            allowUIUpdate()
+            guard let focused: AXUIElement = app.attribute("AXFocusedWindow"), CFEqual(focused, main)
+            else { throw BridgeError("LINE search window did not take focus") }
+        } else {
+            scope = main
+        }
+        let previous = search.value
+        try search.set("AXValue", name as CFString, "Search LINE chats")
+        let result: Result<AXUIElement, Error> = Result {
+            allowUIUpdate()
+            let nodes = Array(scope.descendants())
+            if verifyRecipient, nodes.contains(where: { $0.role.isEmpty }) {
+                throw BridgeError("Cannot verify all LINE search results")
+            }
+            let hits = nodes.filter { $0.role == "AXButton" && $0.title == name }
+            if hits.count > 1 { throw BridgeError("LINE search returned multiple chats with that name") }
+            guard let hit = hits.first
+            else { throw BridgeError("LINE search returned no exact chat match") }
+            try hit.perform("AXPress", "Open LINE chat")
+            allowUIUpdate()
+            let matches = app.windows.filter { $0.title == name }
+            if verifyRecipient {
+                guard matches.count == 1, let target = matches.first,
+                      let focused: AXUIElement = app.attribute("AXFocusedWindow"), CFEqual(focused, target)
+                else { throw BridgeError("LINE search did not focus a unique matching chat window") }
+                return target
+            }
+            guard let open = matches.first(where: { composer(in: $0) != nil }) ?? matches.first
+            else { throw BridgeError("LINE did not open the requested chat window") }
+            return open
+        }
+        if search.value != previous {
+            try search.set("AXValue", previous as CFString, "Restore LINE search field")
+        }
+        return try result.get()
+    }
+
+    @MainActor
+    func read(_ name: String, limit: Int?) async throws -> [LineMessage] {
+        let previous = NSWorkspace.shared.frontmostApplication
+        defer { restoreFocus(previous) }
+        let target = try chatWindow(name)
+        func readableList() -> (AXUIElement, AXUIElement)? {
+            guard let target = window(name), let list = list(in: target),
+                  let rows: [AXUIElement] = list.attribute("AXChildren"),
+                  rows.isEmpty || rows.contains(where: { messageValue($0) != nil }) else { return nil }
+            return (target, list)
+        }
+        let messages: [LineMessage]
+        if let (target, list) = try readableList() ?? recover(name, read: readableList) {
+            messages = try await readMessages(list, in: target, name: name, limit: limit)
+            reportPath("read", "Accessibility")
+        } else {
+            let target = window(name) ?? target
+            let list = list(in: target)
+            let scrollbar = messageScrollbar(list, in: target)
+            let original: Double? = scrollbar?.attribute("AXValue")
+            let result: Result<LineWindowText, Error>
+            do {
+                if let scrollbar, let original, original < 1 {
+                    try scrollbar.set("AXValue", NSNumber(value: 1), "Show newest LINE messages")
+                    allowUIUpdate()
+                }
+                let viewport = list?.frame
+                let composerTop = composer(in: target)?.frame?.minY
+                let text = try await lineWindowText(process: process, window: target, title: name) { frame in
+                    let top = viewport?.minY ?? frame.minY + 60
+                    let bottom = min(viewport?.maxY ?? frame.maxY, composerTop ?? frame.maxY - 100)
+                    return CGRect(x: viewport?.minX ?? frame.minX, y: top,
+                                  width: viewport?.width ?? frame.width, height: max(0, bottom - top))
+                }
+                result = .success(text)
+            } catch {
+                result = .failure(error)
+            }
+            if let scrollbar, let original, (scrollbar.attribute("AXValue") as Double?) != original {
+                try scrollbar.set("AXValue", NSNumber(value: original), "Restore LINE message scroll position")
+            }
+            messages = try recognizeLineMessages(result.get(), name: name)
+            reportPath("read", "Vision OCR")
+        }
+        return limit.map { Array(messages.suffix($0)) } ?? messages
+    }
+
+    private func messageValue(_ row: AXUIElement) -> String? {
+        guard row.role == "AXRow", let label = row.children.first, label.role == "AXStaticText" else { return nil }
+        return label.attribute("AXValue")
+    }
+
+    private func messageScrollbar(_ list: AXUIElement?, in target: AXUIElement) -> AXUIElement? {
+        list?.attribute("AXVerticalScrollBar")
+            ?? target.descendants(stopAtLists: true).first {
+                $0.role == "AXScrollBar" && ($0.attribute("AXOrientation") as String?) == "AXVerticalOrientation"
+            }
+    }
+
+    @MainActor
+    private func readMessages(_ list: AXUIElement, in target: AXUIElement, name: String,
+                              limit: Int?) async throws -> [LineMessage] {
+        let scrollbar = messageScrollbar(list, in: target)
+        let original: Double? = scrollbar?.attribute("AXValue")
+        let keepMemo = name == "Keep Memo"
+        var canUseOCR: Bool
+        if #available(macOS 14, *) {
+            canUseOCR = !keepMemo && CGPreflightScreenCaptureAccess()
+        } else {
+            canUseOCR = false
+        }
+        let result: Result<[LineMessage], Error>
+        do {
+            if let scrollbar, let original, original < 1 {
+                try scrollbar.set("AXValue", NSNumber(value: 1), "Show newest LINE messages")
+                allowUIUpdate()
+            }
+            var values: [Int: String] = [:]
+            var outgoingByRow: [Int: Bool] = [:]
+            var previousFirst: Int?
+            while true {
+                let rows = list.children
+                let page = rows.enumerated().compactMap { index, row in
+                    messageValue(row).map { (rows.count - index, row, $0) }
+                }
+                for (index, _, value) in page { values[index] = value }
+                let ordered = values.sorted { $0.key > $1.key }
+                let viewport = list.frame
+                var visibleRows: [Int: CGRect] = [:]
+                if canUseOCR, let viewport {
+                    for (index, row, _) in page where outgoingByRow[index] == nil {
+                        if let frame = row.frame, frame.intersects(viewport) {
+                            visibleRows[index] = frame
+                        }
+                    }
+                }
+                var candidates: [(index: Int, time: String, frame: CGRect)] = []
+                let messages = parseLineMessages(ordered.map(\.value), keepMemo: keepMemo) { offset, time in
+                    let index = ordered[offset].key
+                    if let frame = visibleRows[index] {
+                        candidates.append((index, time, frame))
+                    }
+                    return nil
+                }
+                if let viewport, !candidates.isEmpty {
+                    do {
+                        let text = try await lineWindowText(process: process, window: target, title: name) { _ in viewport }
+                        let located = locatedLineMessages(text, name: name)
+                        for (index, time, frame) in candidates {
+                            let matches = located.filter {
+                                $0.message.time == time
+                                    && $0.timestamp.midY >= frame.minY && $0.timestamp.midY < frame.maxY
+                            }
+                            if matches.count == 1 {
+                                outgoingByRow[index] = matches[0].message.direction == "out"
+                            }
+                        }
+                    } catch {
+                        reportPath("read direction", "Accessibility (Vision OCR capture failed)")
+                        canUseOCR = false
+                    }
+                }
+                guard let limit, messages.count < limit, let first = page.first, first.0 != previousFirst
+                else { break }
+                previousFirst = first.0
+                if let scrollbar, let position: Double = scrollbar.attribute("AXValue"),
+                   let viewport = list.frame, let content = rows.last?.frame, content.height > viewport.height {
+                    guard position > 0 else { break }
+                    let step = Double(viewport.height * 0.8 / (content.height - viewport.height))
+                    try scrollbar.set("AXValue", NSNumber(value: max(0, position - step)), "Show older LINE messages")
+                } else {
+                    guard AXUIElementPerformAction(first.1, "AXScrollToVisible" as CFString) == .success
+                    else { break }
+                }
+                allowUIUpdate()
+            }
+            let ordered = values.sorted { $0.key > $1.key }
+            let messages = parseLineMessages(ordered.map(\.value), keepMemo: keepMemo) { offset, _ in
+                outgoingByRow[ordered[offset].key]
+            }
+            result = .success(messages)
+        } catch {
+            result = .failure(error)
+        }
+        if let scrollbar, let original, (scrollbar.attribute("AXValue") as Double?) != original {
+            try scrollbar.set("AXValue", NSNumber(value: original), "Restore LINE message scroll position")
+        }
+        return try result.get()
+    }
+
+    private func composer(in target: AXUIElement) -> AXUIElement? {
+        target.descendants(stopAtLists: true).first { $0.role == "AXTextArea" }
+    }
+
+    func send(_ name: String, text: String) throws {
+        let previous = NSWorkspace.shared.frontmostApplication
+        defer { restoreFocus(previous) }
+        process.activate()
+        allowUIUpdate()
+        guard process.isActive else { throw BridgeError("Could not activate LINE") }
+
+        let target = try chatWindow(name, verifyRecipient: true)
+        try target.perform("AXRaise", "Raise requested LINE chat")
+        allowUIUpdate()
+        guard let composer = composer(in: target), let draft: String = composer.attribute("AXValue")
+        else { throw BridgeError("LINE composer is unavailable") }
+        guard draft.isEmpty else { throw BridgeError("LINE composer already contains a draft") }
+        try composer.set("AXValue", text as CFString, "Fill LINE composer")
+        guard composer.value == text else { throw BridgeError("LINE composer did not accept the full message") }
+
+        if let button = target.descendants(stopAtLists: true).first(where: {
+            $0.role == "AXButton" && $0.title == "Send"
+        }) {
+            try button.perform("AXPress", "Send LINE message")
+        } else {
+            try composer.set("AXFocused", kCFBooleanTrue, "Focus LINE composer")
+            guard process.isActive, let focused: AXUIElement = app.attribute("AXFocusedUIElement"),
+                  CFEqual(focused, composer), composer.value == text
+            else { throw BridgeError("LINE did not focus the requested composer") }
+            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false)
+            else { throw BridgeError("Could not create LINE send key event") }
+            down.postToPid(process.processIdentifier)
+            up.postToPid(process.processIdentifier)
+        }
+        allowUIUpdate()
+        guard let remaining: String = composer.attribute("AXValue"), remaining.isEmpty
+        else { throw BridgeError("LINE did not clear the composer after send") }
+    }
+}
