@@ -52,7 +52,8 @@ func parseLineChat(_ title: String) -> LineChat? {
                     time: time, unread: unread ?? 0)
 }
 
-func parseLineMessages(_ rows: [String], keepMemo: Bool) -> [LineMessage]? {
+func parseLineMessages(_ rows: [String], keepMemo: Bool,
+                       useOCRForUnknownDirection: Bool = false) -> [LineMessage]? {
     var date: String?
     var messages: [LineMessage] = []
     for row in rows {
@@ -67,11 +68,14 @@ func parseLineMessages(_ rows: [String], keepMemo: Bool) -> [LineMessage]? {
         }), index > 0 else { continue }
 
         let read = parts.suffix(from: index + 1).contains("Read")
-        // "sender, body" and a senderless body containing a comma have the same AX value.
-        guard keepMemo || read || index == 1 else { return nil }
-        let body = parts[..<index].joined(separator: separator)
-        messages.append(LineMessage(sender: "Me", text: body, time: parts[index], date: date,
-                                    direction: "out", read: read))
+        let hasSender = index > 1 && !parts[0].isEmpty
+        if useOCRForUnknownDirection && !keepMemo && !read && !hasSender { return nil }
+        let outgoing = keepMemo || read || !hasSender
+        let bodyStart = outgoing && !parts[0].isEmpty ? 0 : 1
+        let body = parts[bodyStart..<index].joined(separator: separator)
+        messages.append(LineMessage(sender: outgoing ? "Me" : parts[0], text: body,
+                                    time: parts[index], date: date,
+                                    direction: outgoing ? "out" : "in", read: read))
     }
     return messages
 }

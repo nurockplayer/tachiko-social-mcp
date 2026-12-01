@@ -177,16 +177,31 @@ struct Line {
             reportPath("read", "Accessibility")
         } else {
             let target = window(name) ?? target
-            let composer = target.descendants(stopAtLists: true).first { $0.role == "AXTextArea" }
-            let viewport = list(in: target)?.frame
-            let composerTop = composer?.frame?.minY
-            let text = try await lineWindowText(process: process, window: target, title: name) { frame in
-                let top = viewport?.minY ?? frame.minY + 60
-                let bottom = min(viewport?.maxY ?? frame.maxY, composerTop ?? frame.maxY - 100)
-                return CGRect(x: viewport?.minX ?? frame.minX, y: top,
-                              width: viewport?.width ?? frame.width, height: max(0, bottom - top))
+            let list = list(in: target)
+            let scrollbar = messageScrollbar(list, in: target)
+            let original: Double? = scrollbar?.attribute("AXValue")
+            let result: Result<LineWindowText, Error>
+            do {
+                if let scrollbar, let original, original < 1 {
+                    try scrollbar.set("AXValue", NSNumber(value: 1), "Show newest LINE messages")
+                    allowUIUpdate()
+                }
+                let viewport = list?.frame
+                let composerTop = composer(in: target)?.frame?.minY
+                let text = try await lineWindowText(process: process, window: target, title: name) { frame in
+                    let top = viewport?.minY ?? frame.minY + 60
+                    let bottom = min(viewport?.maxY ?? frame.maxY, composerTop ?? frame.maxY - 100)
+                    return CGRect(x: viewport?.minX ?? frame.minX, y: top,
+                                  width: viewport?.width ?? frame.width, height: max(0, bottom - top))
+                }
+                result = .success(text)
+            } catch {
+                result = .failure(error)
             }
-            messages = try recognizeLineMessages(text, name: name)
+            if let scrollbar, let original, (scrollbar.attribute("AXValue") as Double?) != original {
+                try scrollbar.set("AXValue", NSNumber(value: original), "Restore LINE message scroll position")
+            }
+            messages = try recognizeLineMessages(result.get(), name: name)
             reportPath("read", "Vision OCR")
         }
         return limit.map { Array(messages.suffix($0)) } ?? messages
@@ -197,13 +212,23 @@ struct Line {
         return label.attribute("AXValue")
     }
 
-    private func readMessages(_ list: AXUIElement, in target: AXUIElement, name: String,
-                              limit: Int?) throws -> [LineMessage]? {
-        let scrollbar: AXUIElement? = list.attribute("AXVerticalScrollBar")
+    private func messageScrollbar(_ list: AXUIElement?, in target: AXUIElement) -> AXUIElement? {
+        list?.attribute("AXVerticalScrollBar")
             ?? target.descendants(stopAtLists: true).first {
                 $0.role == "AXScrollBar" && ($0.attribute("AXOrientation") as String?) == "AXVerticalOrientation"
             }
+    }
+
+    private func readMessages(_ list: AXUIElement, in target: AXUIElement, name: String,
+                              limit: Int?) throws -> [LineMessage]? {
+        let scrollbar = messageScrollbar(list, in: target)
         let original: Double? = scrollbar?.attribute("AXValue")
+        let useOCRForUnknownDirection: Bool
+        if #available(macOS 14, *) {
+            useOCRForUnknownDirection = CGPreflightScreenCaptureAccess()
+        } else {
+            useOCRForUnknownDirection = false
+        }
         let result: Result<[LineMessage]?, Error> = Result {
             if let scrollbar, let original, original < 1 {
                 try scrollbar.set("AXValue", NSNumber(value: 1), "Show newest LINE messages")
@@ -218,7 +243,9 @@ struct Line {
                 }
                 for (index, _, value) in page { values[index] = value }
                 guard let messages = parseLineMessages(values.keys.sorted(by: >).compactMap { values[$0] },
-                                                       keepMemo: name == "Keep Memo") else { return nil }
+                                                       keepMemo: name == "Keep Memo",
+                                                       useOCRForUnknownDirection: useOCRForUnknownDirection)
+                else { return nil }
                 guard let limit, messages.count < limit, let first = page.first, first.0 != previousFirst
                 else { return messages }
                 previousFirst = first.0

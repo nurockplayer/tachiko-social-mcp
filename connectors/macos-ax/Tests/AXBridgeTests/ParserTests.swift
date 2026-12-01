@@ -31,7 +31,6 @@ struct ParserTests {
     }
 
     @Test func UnreadMessageWithCommaUsesLayout() throws {
-        #expect(parseLineMessages(["Hello, how are you?, 9:20 AM"], keepMemo: false) == nil)
         let window = LineWindowText(frame: CGRect(x: 0, y: 0, width: 400, height: 300), labels: [
             .init(text: "Hello, how are you?", frame: CGRect(x: 200, y: 50, width: 180, height: 16)),
             .init(text: "9:20 AM", frame: CGRect(x: 135, y: 55, width: 55, height: 12)),
@@ -44,6 +43,18 @@ struct ParserTests {
             LineMessage(sender: "Example Chat", text: "Yes, thank you", time: "9:21 AM",
                         date: nil, direction: "in", read: false),
         ])
+    }
+
+    @Test func IncomingMessageParsesFromAX() {
+        let incoming = "Alice, Hello, 9:15 AM"
+        let senderless = ", Hi Alice, 9:16 AM"
+        let alice = LineMessage(sender: "Alice", text: "Hello", time: "9:15 AM",
+                                date: nil, direction: "in", read: false)
+        let me = LineMessage(sender: "Me", text: "Hi Alice", time: "9:16 AM",
+                             date: nil, direction: "out", read: false)
+        #expect(parseLineMessages([incoming], keepMemo: false, useOCRForUnknownDirection: true) == [alice])
+        #expect(parseLineMessages([incoming, senderless], keepMemo: false) == [alice, me])
+        #expect(parseLineMessages([incoming, senderless], keepMemo: false, useOCRForUnknownDirection: true) == nil)
     }
 
     @Test func KeepMemoDirectionAndNullDate() throws {
