@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tachiko 收件匣</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app" class="app">
+  <aside id="list" class="list">
+    <header class="bar">
+      <h1>收件匣</h1>
+      <label class="check"><input type="checkbox" id="only-pending"> 只看有待確認草稿</label>
+    </header>
+    <ul id="chats" class="chats"></ul>
+  </aside>
+  <main id="detail" class="detail">
+    <p class="empty">從左側選擇一個對話。</p>
+  </main>
+</div>
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

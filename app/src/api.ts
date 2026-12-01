@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { z } from 'zod';
@@ -28,6 +29,13 @@ async function body<T>(request: IncomingMessage, schema: z.ZodType<T>): Promise<
   }
   return schema.parse(value);
 }
+
+const webRoot = new URL('../web/', import.meta.url);
+const assets: Record<string, [string, string]> = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+};
 
 export function createApi(hub: Hub, approvers: string[]) {
   async function route(request: IncomingMessage) {
@@ -98,6 +106,16 @@ export function createApi(hub: Hub, approvers: string[]) {
   }
 
   return createServer(async (request, response) => {
+    const asset = request.method === 'GET' ? assets[(request.url ?? '').split('?')[0]] : undefined;
+    if (asset) {
+      if (request.headers.host !== `127.0.0.1:${request.socket.localPort}`) {
+        response.writeHead(403).end();
+        return;
+      }
+      response.writeHead(200, { 'content-type': asset[1], 'cache-control': 'no-cache' });
+      response.end(await readFile(new URL(asset[0], webRoot)));
+      return;
+    }
     response.setHeader('content-type', 'application/json; charset=utf-8');
     try {
       response.end(JSON.stringify(await route(request)));

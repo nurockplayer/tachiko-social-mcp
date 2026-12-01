@@ -36,6 +36,12 @@ previews and draft replies by default. Automatic thread loads are limited to
 `auto` contacts with `auto_draft` enabled. Any explicit load opens LINE and
 can send a read receipt. The hub sends immediately in `auto` mode.
 
+## Web inbox
+
+With the hub running, open `http://127.0.0.1:3419/` to review drafts, edit and
+approve or reject them, and change contact modes. The static files are in
+`app/web/` and use only the HTTP API below.
+
 ## HTTP API
 
 Use `http://127.0.0.1:<port>`. URL-encode chat names, and use
