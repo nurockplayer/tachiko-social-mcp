@@ -15,10 +15,11 @@ private func writeJSON(_ value: some Encodable, to stream: FileHandle = .standar
     try stream.write(contentsOf: data + Data([10]))
 }
 
-private func run(_ args: [String]) throws {
+@MainActor
+private func run(_ args: [String]) async throws {
     switch args {
     case ["line", "chats"]:
-        try writeJSON(Chats(chats: Line().chats()))
+        try await writeJSON(Chats(chats: Line().chats()))
     case ["discord", "read"]:
         try writeJSON(readDiscord())
     default:
@@ -33,7 +34,7 @@ private func run(_ args: [String]) throws {
                 else { throw BridgeError("--limit requires a nonnegative integer") }
                 limit = count
             }
-            try writeJSON(Messages(chat: name, messages: Line().read(name, limit: limit)))
+            try await writeJSON(Messages(chat: name, messages: Line().read(name, limit: limit)))
         case "send" where args.count == 4:
             guard let text = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -47,7 +48,7 @@ private func run(_ args: [String]) throws {
 }
 
 do {
-    try run(Array(CommandLine.arguments.dropFirst()))
+    try await run(Array(CommandLine.arguments.dropFirst()))
 } catch {
     try writeJSON(["error": (error as? BridgeError)?.message ?? error.localizedDescription], to: .standardError)
     exit(1)

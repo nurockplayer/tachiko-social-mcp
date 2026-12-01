@@ -39,6 +39,20 @@ extension AXUIElement {
     var value: String { attribute("AXValue") ?? "" }
     var domID: String { attribute("AXDOMIdentifier") ?? "" }
 
+    var frame: CGRect? {
+        if let value: AXValue = attribute("AXFrame") {
+            var rect = CGRect.zero
+            if AXValueGetValue(value, .cgRect, &rect) { return rect }
+        }
+        guard let position: AXValue = attribute("AXPosition"),
+              let dimensions: AXValue = attribute("AXSize") else { return nil }
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(position, .cgPoint, &point),
+              AXValueGetValue(dimensions, .cgSize, &size) else { return nil }
+        return CGRect(origin: point, size: size)
+    }
+
     func descendants(stopAtLists: Bool = false) -> AnySequence<AXUIElement> {
         AnySequence {
             var stack = [self]
