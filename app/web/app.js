@@ -99,6 +99,7 @@ function openChat(name) {
       h('h2', {}, name)),
     h('div', { id: 'thread', class: 'thread' }),
     h('div', { class: 'tools', id: 'tools' }),
+    h('div', { id: 'uncertain' }),
     h('div', { id: 'draft' }),
     h('div', { id: 'settings' }));
   renderTools();
@@ -112,7 +113,10 @@ function renderTools() {
     onclick: async () => {
       button.disabled = true;
       try {
-        state.thread = await api(chatPath(state.current, 'load-thread'), 'POST');
+        const name = state.current;
+        const thread = await api(chatPath(name, 'load-thread'), 'POST');
+        if (name !== state.current) return;
+        state.thread = thread;
         renderThread();
         toast('已載入完整對話');
       } catch (e) {
@@ -157,8 +161,19 @@ async function refreshDetail() {
   if (name !== state.current) return;
   state.thread = thread;
   renderThread();
-  const live = drafts.find(d => d.status === 'pending') ?? drafts.find(d => d.status === 'approved');
-  renderDraft(live ?? null);
+  renderUncertain(drafts.filter(d => d.status === 'approved'));
+  renderDraft(drafts.find(d => d.status === 'pending') ?? null);
+}
+
+function renderUncertain(drafts) {
+  const slot = $('uncertain');
+  if (!slot) return;
+  const key = drafts.map(d => `${d.id}:${d.revision}`).join();
+  if (slot.dataset.key === key) return;
+  slot.dataset.key = key;
+  slot.replaceChildren(...drafts.map(d => h('div', { class: 'card' },
+    h('div', { class: 'note err' }, `送出結果不確定：寄給「${d.chat}」的這則草稿已送出但未確認。請先到 LINE 確認對話，確認前不要重送。`),
+    h('p', { class: 'msg out' }, d.text))));
 }
 
 // Draft card --------------------------------------------------------------
@@ -206,12 +221,6 @@ function draftCard(draft) {
   if (!draft) {
     return h('div', { class: 'card' }, h('h3', {}, '回覆草稿'), h('p', { class: 'hint' }, '目前沒有待確認的草稿。'), generate('產生草稿'), message);
   }
-  if (draft.status === 'approved') {
-    return h('div', { class: 'card' }, h('h3', {}, '回覆草稿'),
-      h('div', { class: 'note err' }, `送出結果不確定：寄給「${name}」的這則草稿已送出但未確認。請先到 LINE 確認對話，確認前不要重送。`),
-      h('p', { class: 'msg out' }, draft.text), generate('產生新草稿'));
-  }
-
   const area = h('textarea', { value: draft.text, lang: 'zh-Hant', rows: 4 });
   const buttons = [];
   const lock = on => buttons.forEach(b => { b.disabled = on; });
@@ -221,6 +230,7 @@ function draftCard(draft) {
       await fn();
     } catch (err) {
       note(explain(err), 'err');
+      lock(false);
       await refreshAll().catch(() => {});
       return;
     }
