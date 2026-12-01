@@ -259,7 +259,10 @@ it('selects each configured drafter and builds its structured request', async ()
   expect(command).toBe('claude');
   expect(args.slice(0, 5)).toEqual(['-p', '--model', 'sonnet', '--output-format', 'json']);
   expect(args).toContain('--system-prompt');
-  expect(JSON.parse(args[args.indexOf('--json-schema') + 1]).required).toEqual(['text', 'needs_review', 'reason']);
+  expect(JSON.parse(args[args.indexOf('--json-schema') + 1])).toMatchObject({
+    $schema: 'http://json-schema.org/draft-07/schema#',
+    required: ['text', 'needs_review', 'reason'],
+  });
   expect(input).toBe(JSON.stringify(context));
   expect(args.join(' ')).not.toContain('Synthetic context');
 
