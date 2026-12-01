@@ -297,3 +297,16 @@ it('selects each configured drafter and builds its structured request', async ()
     ],
   });
 });
+
+it('serves the web inbox page and its static files', async () => {
+  const { hub } = setup();
+  const { port } = await apiFor(hub);
+  const get = (path: string) => fetch(`http://127.0.0.1:${port}${path}`);
+  const page = await get('/');
+  expect(page.headers.get('content-type')).toContain('text/html');
+  expect(await page.text()).toContain('<script type="module" src="/app.js">');
+  const script = await get('/app.js');
+  expect(script.headers.get('content-type')).toContain('text/javascript');
+  expect(await script.text()).toContain('load-thread');
+  expect((await get('/style.css')).headers.get('content-type')).toContain('text/css');
+});
