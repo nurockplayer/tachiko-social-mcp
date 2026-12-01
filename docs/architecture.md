@@ -18,7 +18,7 @@ We drive the **official macOS apps through the Accessibility (AX) API**:
 
 Costs we accept: the Mac must be awake with the apps running and signed in; reading a full thread means opening that chat, which sends a read receipt; UI changes in the apps can break selectors (the AX layer is kept small and isolated so it is cheap to fix).
 
-Beeper Desktop API (local REST + WebSocket + MCP, free tier) stays an optional connector for networks where we accept its trade-offs (its LINE and Discord connections run through Beeper Cloud; Instagram can run on-device). Instagram's path is an open decision (see below).
+Beeper Desktop API (local REST + WebSocket + MCP, free tier) stays an optional connector for networks where we accept its trade-offs (its LINE and Discord connections run through Beeper Cloud; Instagram can run on-device). Instagram uses the official web client (see Owner decisions).
 
 ## Components
 
@@ -58,7 +58,11 @@ Context per draft: the last 6–12 turns of the thread (meaning) + 3–5 past pa
 - During development, live sends go only to LINE **Keep Memo** (my own memo chat) or another chat I name explicitly.
 - Logs never contain message bodies.
 
+## Owner decisions (2026-12-01 JST)
+
+- Instagram: the official web client (instagram.com) in a dedicated Brave window that I sign in to myself, driven through AX like the apps. Beeper's Instagram connector was declined for its private-protocol risk.
+- Default drafting backend: `claude -p` on the Claude Max login. The excerpt needed for each draft goes to Anthropic.
+
 ## Open decisions
 
-- Instagram: (a) official web client in a dedicated browser window via AX (lowest risk, more work), (b) Beeper Desktop on-device Instagram (structured API, private-protocol risk), (c) skip. Pending Owner choice.
 - Phone access to the review UI (Tailscale) after the Mac MVP works.
