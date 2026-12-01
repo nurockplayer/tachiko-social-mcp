@@ -1,23 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import type { Chat, Message } from './connector.ts';
+import type { Message, Notification } from './connector.ts';
 import type { DraftResult } from './drafter.ts';
 
 export const modeSchema = z.enum(['ignore', 'suggest', 'confirm', 'auto']);
 export type Mode = z.infer<typeof modeSchema>;
 type Contact = { mode: Mode; auto_draft: boolean; profile: string };
+type Chat = { id: string; name: string; platform: Notification['platform'] };
 type Draft = DraftResult & {
   id: string;
   chat: string;
   revision: number;
-  status: 'pending' | 'approved' | 'sent' | 'rejected';
+  status: 'pending' | 'approved' | 'sent' | 'rejected' | 'failed';
 };
 type StoredMessage = Omit<Message, 'read'> & { read: number; provisional: number };
 
 function messageKey(message: Message | StoredMessage) {
   const { sender, text, time, date, direction } = message;
   return JSON.stringify([sender, text, time, date, direction]);
+}
+
+function lineMinute(time: string) {
+  const match = /^(\d{1,2}):(\d{2})(?:\s?([AP]M))?$/.exec(time);
+  if (!match) return time;
+  const [, hours, minutes, period] = match;
+  const hour = period ? Number(hours) % 12 + (period === 'PM' ? 12 : 0) : Number(hours);
+  return `${hour}:${minutes}`;
 }
 
 function counts(messages: (Message | StoredMessage)[]) {
@@ -36,19 +45,20 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS chats (
-        name TEXT PRIMARY KEY, preview TEXT NOT NULL, time TEXT NOT NULL, unread INTEGER NOT NULL
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL,
+        preview TEXT NOT NULL, time TEXT NOT NULL, unread INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS contacts (
-        chat TEXT PRIMARY KEY REFERENCES chats(name), mode TEXT NOT NULL DEFAULT 'confirm',
+        chat TEXT PRIMARY KEY REFERENCES chats(id), mode TEXT NOT NULL DEFAULT 'confirm',
         auto_draft INTEGER NOT NULL DEFAULT 1, profile TEXT NOT NULL DEFAULT ''
       );
       CREATE TABLE IF NOT EXISTS messages (
-        chat TEXT NOT NULL REFERENCES chats(name), position INTEGER NOT NULL, sender TEXT NOT NULL,
+        chat TEXT NOT NULL REFERENCES chats(id), position INTEGER NOT NULL, sender TEXT NOT NULL,
         text TEXT NOT NULL, time TEXT NOT NULL, date TEXT, direction TEXT NOT NULL,
         read INTEGER NOT NULL, provisional INTEGER NOT NULL, PRIMARY KEY (chat, position)
       );
       CREATE TABLE IF NOT EXISTS drafts (
-        id TEXT NOT NULL, revision INTEGER NOT NULL, chat TEXT NOT NULL REFERENCES chats(name),
+        id TEXT NOT NULL, revision INTEGER NOT NULL, chat TEXT NOT NULL REFERENCES chats(id),
         text TEXT NOT NULL, needs_review INTEGER NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL,
         PRIMARY KEY (id, revision)
       );
@@ -57,9 +67,33 @@ export class Store {
         WHERE revision = (SELECT max(revision) FROM drafts WHERE id = d.id);
       CREATE TABLE IF NOT EXISTS audit (
         id INTEGER PRIMARY KEY, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-        chat TEXT NOT NULL REFERENCES chats(name), action TEXT NOT NULL, detail TEXT NOT NULL
+        chat TEXT NOT NULL REFERENCES chats(id), action TEXT NOT NULL, detail TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS notification_records (
+        record_id INTEGER UNIQUE, message_id TEXT, delivered_at REAL NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS notification_time ON notification_records(delivered_at);
+      CREATE INDEX IF NOT EXISTS notification_message ON notification_records(message_id);
     `);
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'id'").get()) {
+      this.transaction(() => {
+        this.db.exec(`
+          PRAGMA defer_foreign_keys = ON;
+          ALTER TABLE chats RENAME COLUMN name TO id;
+          ALTER TABLE chats ADD COLUMN name TEXT NOT NULL DEFAULT '';
+          ALTER TABLE chats ADD COLUMN platform TEXT NOT NULL DEFAULT 'line';
+        `);
+        // Move longer titles first in case a title already starts with "line:".
+        const chats = this.db.prepare('SELECT id FROM chats ORDER BY length(id) DESC').all() as { id: string }[];
+        for (const { id } of chats) {
+          const key = 'line:' + id;
+          this.db.prepare('UPDATE chats SET id = ?, name = ? WHERE id = ?').run(key, id, id);
+          for (const table of ['contacts', 'messages', 'drafts', 'audit']) {
+            this.db.prepare(`UPDATE ${table} SET chat = ? WHERE chat = ?`).run(key, id);
+          }
+        }
+      });
+    }
   }
 
   close() {
@@ -78,28 +112,51 @@ export class Store {
     }
   }
 
-  observe(chats: Chat[], incoming: Set<string>) {
-    this.transaction(() => {
-      for (const { name, preview, time, unread } of chats) {
-        this.db.prepare(`
-          INSERT INTO chats VALUES (?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET
-          preview = excluded.preview, time = excluded.time, unread = excluded.unread
-        `).run(name, preview, time, unread);
-        this.db.prepare('INSERT OR IGNORE INTO contacts (chat) VALUES (?)').run(name);
-        if (incoming.has(name)) {
-          this.append(name, { sender: name, text: preview, time, date: null, direction: 'in', read: false }, true);
-        }
-      }
+  notificationSince() {
+    const latest = this.db.prepare('SELECT max(delivered_at) AS timestamp FROM notification_records').get()!;
+    if (typeof latest.timestamp === 'number') return latest.timestamp;
+    const now = Date.now() / 1000;
+    this.db.prepare('INSERT INTO notification_records (delivered_at) VALUES (?)').run(now);
+    return now;
+  }
+
+  observe({ platform, title, body, threadId, messageId, deliveredAt, recordId }: Notification) {
+    return this.transaction(() => {
+      const message = platform === 'discord' && threadId ? messageId : null;
+      const receipt = this.db.prepare(`
+        INSERT INTO notification_records VALUES (?, ?, ?) ON CONFLICT(record_id) DO NOTHING
+      `).run(recordId, message, deliveredAt);
+      if (!receipt.changes || (platform === 'discord' && !threadId)) return;
+      if (message && this.db.prepare(`
+        SELECT 1 FROM notification_records WHERE message_id = ? AND record_id <> ?
+      `).get(message, recordId)) return;
+
+      const id = platform + ':' + (platform === 'line' ? title : threadId);
+      const delivered = new Date(deliveredAt * 1000);
+      const date = delivered.toLocaleDateString('sv-SE');
+      const time = delivered.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+      this.db.prepare(`
+        INSERT INTO chats (id, name, platform, preview, time, unread) VALUES (?, ?, ?, ?, ?, 0)
+        ON CONFLICT(id) DO UPDATE SET name = excluded.name, preview = excluded.preview, time = excluded.time
+      `).run(id, title, platform, body, time);
+      this.db.prepare('INSERT OR IGNORE INTO contacts (chat, mode) VALUES (?, ?)')
+        .run(id, platform === 'line' ? 'confirm' : 'suggest');
+      this.append(id, { sender: title, text: body, time, date, direction: 'in', read: false }, platform === 'line');
+      return id;
     });
   }
 
   chats() {
     return this.db.prepare(`
       SELECT chats.*, contacts.mode, (
-        SELECT count(*) FROM current_drafts WHERE chat = chats.name AND status = 'pending'
+        SELECT count(*) FROM current_drafts WHERE chat = chats.id AND status = 'pending'
       ) AS pending_drafts
-      FROM chats JOIN contacts ON contacts.chat = chats.name ORDER BY name
+      FROM chats JOIN contacts ON contacts.chat = chats.id ORDER BY name
     `).all();
+  }
+
+  chat(id: string) {
+    return this.db.prepare('SELECT id, name, platform FROM chats WHERE id = ?').get(id) as Chat | undefined;
   }
 
   contact(chat: string): Contact | undefined {
@@ -164,7 +221,7 @@ export class Store {
       }
       const index = previews.findLastIndex(preview =>
         preview.direction === message.direction && preview.text === message.text &&
-        (preview.direction === 'out' || preview.time === message.time));
+        (preview.direction === 'out' || lineMinute(preview.time) === lineMinute(message.time)));
       if (index !== -1) previews.splice(index, 1);
     }
 
@@ -208,10 +265,10 @@ export class Store {
       .all(chat ?? null, chat ?? null).map(row => this.draftRow(row));
   }
 
-  saveDraft(chat: string, result: DraftResult, prior?: Draft): Draft {
-    const draft = {
+  saveDraft(chat: string, result: DraftResult, prior?: Draft, status: 'pending' | 'failed' = 'pending'): Draft {
+    const draft: Draft = {
       ...result, chat, id: prior?.id ?? randomUUID(), revision: (prior?.revision ?? 0) + 1,
-      status: 'pending' as const,
+      status,
     };
     this.db.prepare('INSERT INTO drafts VALUES (?, ?, ?, ?, ?, ?, ?)').run(
       draft.id, draft.revision, chat, draft.text, Number(draft.needs_review), draft.reason, draft.status,

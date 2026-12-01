@@ -1,57 +1,60 @@
 import { z } from 'zod';
 import { run } from './process.ts';
 
-const chatSchema = z.object({
-  name: z.string(), preview: z.string(), time: z.string(), unread: z.number().int().nonnegative(),
+const notificationSchema = z.object({
+  platform: z.enum(['line', 'discord']), title: z.string(), subtitle: z.string().nullable(),
+  body: z.string(), threadId: z.string().nullable(), messageId: z.string().nullable(),
+  deliveredAt: z.number(), recordId: z.number().int(),
 });
 const messageSchema = z.object({
   sender: z.string(), text: z.string(), time: z.string(), date: z.string().nullable(),
   direction: z.enum(['in', 'out']), read: z.boolean(),
 });
-export type Chat = z.infer<typeof chatSchema>;
+export type Notification = z.infer<typeof notificationSchema>;
 export type Message = z.infer<typeof messageSchema>;
 
 export interface Connector {
-  listChats(): Promise<Chat[]>;
+  notifications(since: number): Promise<Notification[]>;
   readThread(chat: string, limit?: number): Promise<Message[]>;
   send(chat: string, text: string): Promise<void>;
 }
 
 export function lineConnector(binary: string, execute = run): Connector {
   async function call<T>(schema: z.ZodType<T>, args: string[], input?: string): Promise<T> {
-    const output = await execute(binary, ['line', ...args], input);
+    const output = await execute(binary, args, input);
     try {
       return schema.parse(JSON.parse(output));
     } catch {
-      throw new Error('axbridge returned invalid JSON for line ' + args[0]);
+      throw new Error('axbridge returned invalid JSON for ' + args[0]);
     }
   }
 
   return {
-    async listChats() {
-      return (await call(z.object({ chats: z.array(chatSchema) }), ['chats'])).chats;
+    async notifications(since) {
+      return (await call(z.object({ notifications: z.array(notificationSchema) }),
+        ['notifications', '--since', String(since)])).notifications;
     },
     async readThread(chat, limit) {
-      const args = ['read', '--chat', chat];
+      const args = ['line', 'read', '--chat', chat];
       if (limit !== undefined) args.push('--limit', String(limit));
       const result = await call(z.object({ chat: z.string(), messages: z.array(messageSchema) }), args);
       if (result.chat !== chat) throw new Error('axbridge returned a different thread');
       return result.messages;
     },
     async send(chat, text) {
-      await call(z.object({ ok: z.literal(true) }), ['send', '--chat', chat], text);
+      await call(z.object({ ok: z.literal(true) }), ['line', 'send', '--chat', chat], text);
     },
   };
 }
 
 export class FakeConnector implements Connector {
-  chats: Chat[] = [];
+  records: Notification[] = [];
   threads = new Map<string, Message[]>();
   reads: string[] = [];
   sends: { chat: string; text: string }[] = [];
 
-  async listChats() {
-    return structuredClone(this.chats);
+  async notifications(since: number) {
+    return structuredClone(this.records.filter(record => record.deliveredAt >= since));
   }
 
   async readThread(chat: string, limit?: number) {

@@ -33,12 +33,12 @@ function tool<S extends z.ZodObject>(
   });
 }
 
-const chat = z.string().min(1);
+const chat = z.string().min(1).describe('Chat id returned by list_chats');
 const optionalChat = z.object({ chat: chat.optional() });
 const chatInput = z.object({ chat });
-const byChat = (name: string) => '/chats/' + encodeURIComponent(name);
-tool('list_chats', 'List chats and pending draft counts.', z.object({}), () => request('/chats'));
-tool('read_messages', 'Read stored messages without opening LINE.', chatInput.extend({ limit: limitSchema.optional() }),
+const byChat = (id: string) => '/chats/' + encodeURIComponent(id);
+tool('list_chats', 'List chat ids, platform, display names and pending draft counts.', z.object({}), () => request('/chats'));
+tool('read_messages', 'Read stored messages without opening the chat.', chatInput.extend({ limit: limitSchema.optional() }),
   ({ chat, limit }) => request(byChat(chat) + '/messages' + (limit ? `?limit=${limit}` : '')));
 tool('search_messages', 'Search stored messages by a text substring.', optionalChat.extend({
   query: z.string().min(1), limit: limitSchema.optional(),
@@ -56,6 +56,9 @@ tool('create_draft', 'Draft a reply from the stored thread according to the cont
   ({ chat }) => request(byChat(chat) + '/drafts', 'POST'));
 tool('list_drafts', 'List current draft revisions.', optionalChat,
   ({ chat }) => request('/drafts' + (chat ? '?chat=' + encodeURIComponent(chat) : '')));
+tool('regenerate_draft', 'Generate a new revision of a pending or failed draft.',
+  revisionSchema.extend({ id: z.uuid() }), ({ id, revision }) =>
+    request(`/drafts/${id}/regenerate`, 'POST', { revision }));
 tool('approve_draft', 'Request approval of an exact draft revision, subject to the contact mode.',
   revisionSchema.extend({ id: z.uuid() }), ({ id, revision }) =>
     request(`/mcp/drafts/${id}/approve`, 'POST', { revision }));

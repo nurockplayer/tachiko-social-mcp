@@ -63,20 +63,20 @@ export function createApi(hub: Hub, approvers: string[]) {
 
     const chatRoute = /^\/chats\/([^/]+)\/(messages|load-thread|contact|drafts|send)$/.exec(path);
     if (chatRoute) {
-      const chat = decodeURIComponent(chatRoute[1]);
+      const chatId = decodeURIComponent(chatRoute[1]);
       const action = chatRoute[2];
       if (method === 'GET' && action === 'messages') {
         const limit = url.searchParams.get('limit');
-        const thread = hub.thread(chat);
+        const thread = hub.thread(chatId);
         return limit === null ? thread : thread.slice(-limitSchema.parse(Number(limit)));
       }
-      if (method === 'POST' && action === 'load-thread') return hub.loadThread(chat);
-      if (method === 'POST' && action === 'drafts') return hub.createDraft(chat);
-      if (method === 'GET' && action === 'contact') return hub.contact(chat);
-      if (method === 'PATCH' && action === 'contact') return hub.setContact(chat, await body(request, contactSchema));
+      if (method === 'POST' && action === 'load-thread') return hub.loadThread(chatId);
+      if (method === 'POST' && action === 'drafts') return hub.createDraft(chatId);
+      if (method === 'GET' && action === 'contact') return hub.contact(chatId);
+      if (method === 'PATCH' && action === 'contact') return hub.setContact(chatId, await body(request, contactSchema));
       if (method === 'POST' && action === 'send') {
         const { text } = await body(request, z.object({ text: textSchema }));
-        return hub.sendMessage(chat, text, actor);
+        return hub.sendMessage(chatId, text, actor);
       }
     }
 
