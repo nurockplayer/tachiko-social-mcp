@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { Message, Notification } from './connector.ts';
-import type { DraftResult } from './drafter.ts';
+import type { DraftContext, DraftResult } from './drafter.ts';
 
 export const modeSchema = z.enum(['ignore', 'suggest', 'confirm', 'auto']);
 export type Mode = z.infer<typeof modeSchema>;
@@ -15,6 +15,7 @@ type Draft = DraftResult & {
   status: 'pending' | 'approved' | 'sent' | 'rejected' | 'failed';
 };
 type StoredMessage = Omit<Message, 'read'> & { read: number; provisional: number };
+export type NotificationDraft = { recordId: number; chat: string; context: DraftContext };
 
 function messageKey(message: Message | StoredMessage) {
   const { sender, text, time, date, direction } = message;
@@ -74,6 +75,10 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS notification_time ON notification_records(delivered_at);
       CREATE INDEX IF NOT EXISTS notification_message ON notification_records(message_id);
+      CREATE TABLE IF NOT EXISTS notification_drafts (
+        record_id INTEGER PRIMARY KEY REFERENCES notification_records(record_id),
+        chat TEXT NOT NULL REFERENCES chats(id), context TEXT NOT NULL
+      );
     `);
     if (!this.db.prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'id'").get()) {
       this.transaction(() => {
@@ -120,7 +125,10 @@ export class Store {
     return now;
   }
 
-  observe({ platform, title, body, threadId, messageId, deliveredAt, recordId }: Notification) {
+  observe(
+    { platform, title, body, threadId, messageId, deliveredAt, recordId }: Notification,
+    context?: (chat: string) => DraftContext,
+  ) {
     return this.transaction(() => {
       const message = platform === 'discord' && threadId ? messageId : null;
       const receipt = this.db.prepare(`
@@ -142,8 +150,25 @@ export class Store {
       this.db.prepare('INSERT OR IGNORE INTO contacts (chat, mode) VALUES (?, ?)')
         .run(id, platform === 'line' ? 'confirm' : 'suggest');
       this.append(id, { sender: title, text: body, time, date, direction: 'in', read: false }, platform === 'line');
+      if (context) {
+        this.db.prepare('INSERT INTO notification_drafts VALUES (?, ?, ?)')
+          .run(recordId, id, JSON.stringify(context(id)));
+      }
       return id;
     });
+  }
+
+  notificationDrafts(): NotificationDraft[] {
+    const jobs = this.db.prepare(`
+      SELECT pending.record_id AS recordId, pending.chat, pending.context
+      FROM notification_drafts AS pending JOIN notification_records USING (record_id)
+      ORDER BY delivered_at, pending.record_id
+    `).all() as (Omit<NotificationDraft, 'context'> & { context: string })[];
+    return jobs.map(job => ({ ...job, context: JSON.parse(job.context) }));
+  }
+
+  clearNotificationDraft(recordId: number) {
+    this.db.prepare('DELETE FROM notification_drafts WHERE record_id = ?').run(recordId);
   }
 
   chats() {
@@ -265,14 +290,23 @@ export class Store {
       .all(chat ?? null, chat ?? null).map(row => this.draftRow(row));
   }
 
-  saveDraft(chat: string, result: DraftResult, prior?: Draft, status: 'pending' | 'failed' = 'pending'): Draft {
+  saveDraft(
+    chat: string, result: DraftResult, prior?: Draft, status: 'pending' | 'failed' = 'pending', recordId?: number,
+  ): Draft {
     const draft: Draft = {
       ...result, chat, id: prior?.id ?? randomUUID(), revision: (prior?.revision ?? 0) + 1,
       status,
     };
-    this.db.prepare('INSERT INTO drafts VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-      draft.id, draft.revision, chat, draft.text, Number(draft.needs_review), draft.reason, draft.status,
-    );
+    const insert = () => this.db.prepare('INSERT INTO drafts VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      draft.id, draft.revision, chat, draft.text, Number(draft.needs_review), draft.reason, draft.status);
+    if (recordId === undefined) {
+      insert();
+    } else {
+      this.transaction(() => {
+        insert();
+        this.clearNotificationDraft(recordId);
+      });
+    }
     return draft;
   }
 

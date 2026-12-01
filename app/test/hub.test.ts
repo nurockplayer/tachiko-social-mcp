@@ -140,6 +140,41 @@ it('stores the backend error and regenerates the failed revision through the API
   expect(result.body).toMatchObject({ ...reply, id: failed.id, status: 'pending', revision: 2 });
 });
 
+it('resumes a notification draft after restarting during backend generation', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tachiko-hub-test-'));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'test.sqlite');
+  const store = new Store(path);
+  const connector = new FakeConnector();
+  const started = Promise.withResolvers<void>();
+  const backend = vi.fn(() => {
+    started.resolve();
+    return new Promise<never>(() => {});
+  });
+  const watcher = new Watcher(new Hub(store, connector, backend));
+  try {
+    await watcher.poll();
+    arrive(connector, 'Contact A');
+    void watcher.poll();
+    await started.promise;
+    await watcher.poll();
+    expect(backend).toHaveBeenCalledOnce();
+    expect(store.drafts()).toEqual([]);
+  } finally {
+    store.close();
+  }
+
+  const resumed = setup(path);
+  await resumed.watcher.poll();
+  resumed.connector.records = connector.records;
+  await resumed.watcher.poll();
+  expect(resumed.backend).toHaveBeenCalledExactlyOnceWith({
+    profile: '', recent: [{ direction: 'in', text: preview }], examples: [],
+  });
+  expect(resumed.hub.thread(chatA)).toHaveLength(1);
+  expect(resumed.store.drafts()).toEqual([expect.objectContaining({ chat: chatA, status: 'pending', revision: 1 })]);
+});
+
 it('preserves existing LINE chats, policy, messages, and drafts when assigning chat ids', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'tachiko-hub-test-'));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));

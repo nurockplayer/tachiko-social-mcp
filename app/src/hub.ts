@@ -1,6 +1,6 @@
-import type { Connector } from './connector.ts';
+import type { Connector, Notification } from './connector.ts';
 import type { DraftBackend, DraftContext, DraftResult } from './drafter.ts';
-import type { Mode, Store } from './store.ts';
+import type { Mode, NotificationDraft, Store } from './store.ts';
 
 type Actor = 'review' | 'mcp' | 'mcp-approver' | 'automatic';
 type Revision = { id: string; revision: number };
@@ -31,6 +31,7 @@ export class Hub {
   private backend: DraftBackend;
   private ax = new Queue();
   private drafting = new Queue();
+  private draftingNotifications = new Set<number>();
 
   constructor(store: Store, connector: Connector, backend: DraftBackend) {
     this.store = store;
@@ -108,21 +109,35 @@ export class Hub {
     return this.generate(this.pending(id, revision, true).chat, { id, revision });
   }
 
-  incoming(chat: string) {
-    return this.generate(chat, undefined, this.context(chat));
+  observeNotification(record: Notification) {
+    this.store.observe(record, chat => this.context(chat));
   }
 
-  private generate(chat: string, prior?: Revision, observedContext?: DraftContext) {
+  async draftNotifications() {
+    const drafts = [];
+    for (const job of this.store.notificationDrafts()) {
+      if (this.draftingNotifications.has(job.recordId)) continue;
+      this.draftingNotifications.add(job.recordId);
+      drafts.push(this.generate(job.chat, undefined, job).finally(() => {
+        this.draftingNotifications.delete(job.recordId);
+      }));
+    }
+    await Promise.all(drafts);
+  }
+
+  private generate(chat: string, prior?: Revision, observed?: NotificationDraft) {
     return this.drafting.run(async () => {
       const contact = this.contact(chat);
-      const fromWatcher = observedContext !== undefined;
-      if (fromWatcher && (!contact.auto_draft || contact.mode === 'ignore')) return;
+      if (observed && (!contact.auto_draft || contact.mode === 'ignore')) {
+        this.store.clearNotificationDraft(observed.recordId);
+        return;
+      }
       if (contact.mode === 'ignore') throw new HubError(403, 'Contact is ignored');
       const currentRevision = () => prior && this.pending(prior.id, prior.revision, true);
       currentRevision();
 
-      let context = observedContext;
-      if (fromWatcher && contact.mode === 'auto') {
+      let context = observed?.context;
+      if (observed && contact.mode === 'auto') {
         await this.ax.run(async () => {
           const current = this.contact(chat);
           if (current.auto_draft && current.mode === 'auto') {
@@ -138,13 +153,18 @@ export class Hub {
         result = await this.backend(input);
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'Draft backend failed';
-        return this.store.saveDraft(chat, { text: '', needs_review: true, reason }, currentRevision(), 'failed');
+        return this.store.saveDraft(
+          chat, { text: '', needs_review: true, reason }, currentRevision(), 'failed', observed?.recordId,
+        );
       }
       const current = this.contact(chat);
-      if (fromWatcher && (!current.auto_draft || current.mode === 'ignore')) return;
+      if (observed && (!current.auto_draft || current.mode === 'ignore')) {
+        this.store.clearNotificationDraft(observed.recordId);
+        return;
+      }
       if (current.mode === 'ignore') throw new HubError(403, 'Contact is ignored');
       const previous = currentRevision();
-      const draft = this.store.saveDraft(chat, result, previous);
+      const draft = this.store.saveDraft(chat, result, previous, 'pending', observed?.recordId);
       if (previous?.status !== 'failed' && contact.mode === 'auto' && current.mode === 'auto') {
         return this.approve(draft.id, draft.revision, 'automatic');
       }
@@ -202,16 +222,14 @@ export class Watcher {
   async poll() {
     if (this.capturing) return;
     this.capturing = true;
-    const drafts = [];
     try {
       const since = this.hub.store.notificationSince();
       for (const record of await this.hub.notifications(since)) {
-        const chat = this.hub.store.observe(record);
-        if (chat) drafts.push(this.hub.incoming(chat));
+        this.hub.observeNotification(record);
       }
     } finally {
       this.capturing = false;
+      await this.hub.draftNotifications();
     }
-    await Promise.all(drafts);
   }
 }
