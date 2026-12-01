@@ -1,18 +1,20 @@
-import XCTest
+import Foundation
+import Testing
 @testable import axbridge
 
-final class ParserTests: XCTestCase {
-    func testChatTitleWithCommasAndUnreadCount() {
-        XCTAssertEqual(parseLineChat("Example Group, 8, one, two, November 28, 2026"),
-                       LineChat(name: "Example Group", preview: "one, two", time: "November 28, 2026", unread: 8))
-        XCTAssertEqual(parseLineChat("Example Group, Wednesday update, 9:34 AM"),
-                       LineChat(name: "Example Group", preview: "Wednesday update", time: "9:34 AM", unread: 0))
-        XCTAssertEqual(parseLineChat("Example Group, 18, November 28, 2026"),
-                       LineChat(name: "Example Group", preview: "18", time: "November 28, 2026", unread: 0))
-        XCTAssertEqual(parseLineChat("Example Group"), LineChat(name: "Example Group", preview: "", time: "", unread: 0))
+struct ParserTests {
+    @Test func ChatTitleWithCommasAndUnreadCount() {
+        #expect(parseLineChat("Example Group, 8, one, two, November 28, 2026") ==
+                LineChat(name: "Example Group", preview: "one, two", time: "November 28, 2026", unread: 8))
+        #expect(parseLineChat("Example Group, Wednesday update, 9:34 AM") ==
+                LineChat(name: "Example Group", preview: "Wednesday update", time: "9:34 AM", unread: 0))
+        #expect(parseLineChat("Example Group, 18, November 28, 2026") ==
+                LineChat(name: "Example Group", preview: "18", time: "November 28, 2026", unread: 0))
+        #expect(parseLineChat("Example Group") ==
+                LineChat(name: "Example Group", preview: "", time: "", unread: 0))
     }
 
-    func testMessagesPreserveOrderDatesAndCommas() {
+    @Test func MessagesPreserveOrderDatesAndCommas() {
         let rows = [
             "An opening line, 8:12 AM",
             "November 28, 2026",
@@ -20,7 +22,7 @@ final class ParserTests: XCTestCase {
             "Received, thank you, 9:17 AM, Read",
             "Example Sender, sample.pdf, 9:19 AM, 879 KB",
         ]
-        XCTAssertEqual(parseLineMessages(rows, keepMemo: false), [
+        #expect(parseLineMessages(rows, keepMemo: false) == [
             LineMessage(sender: "Me", text: "An opening line", time: "8:12 AM", date: nil, direction: "out", read: false),
             LineMessage(sender: "Example Sender", text: "First line, with a comma\nsecond line", time: "9:15 AM",
                         date: "November 28, 2026", direction: "in", read: false),
@@ -31,20 +33,20 @@ final class ParserTests: XCTestCase {
         ])
     }
 
-    func testKeepMemoDirectionAndNullDate() throws {
+    @Test func KeepMemoDirectionAndNullDate() throws {
         let messages = parseLineMessages(["Note, with a comma, 9:20 AM"], keepMemo: true)
-        let message = try XCTUnwrap(messages.first)
-        XCTAssertEqual(message.direction, "out")
-        XCTAssertEqual(message.text, "Note, with a comma")
+        let message = try #require(messages.first)
+        #expect(message.direction == "out")
+        #expect(message.text == "Note, with a comma")
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any]
-        XCTAssertTrue(json?["date"] is NSNull)
+        #expect(json?["date"] is NSNull)
     }
 
-    func testDiscordMessageIdentifiers() {
+    @Test func DiscordMessageIdentifiers() {
         let ids = parseDiscordMessageID("chat-messages-123-456")
-        XCTAssertEqual(ids?.channelId, "123")
-        XCTAssertEqual(ids?.id, "456")
-        XCTAssertNil(parseDiscordMessageID("message-content-456"))
-        XCTAssertNil(parseDiscordMessageID("chat-messages-123-456-extra"))
+        #expect(ids?.channelId == "123")
+        #expect(ids?.id == "456")
+        #expect(parseDiscordMessageID("message-content-456") == nil)
+        #expect(parseDiscordMessageID("chat-messages-123-456-extra") == nil)
     }
 }

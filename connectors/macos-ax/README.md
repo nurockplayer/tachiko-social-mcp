@@ -2,7 +2,8 @@
 
 `axbridge` drives the official LINE and Discord desktop apps through macOS
 Accessibility. Run the apps signed in and grant Accessibility permission to
-the process launching the CLI. LINE parsing uses the English AX labels.
+the process launching the CLI. Build and test with Swift 6 or newer. LINE
+parsing uses the English AX labels.
 
 ```sh
 tachi-run --host -- nice -n 15 swift build -c release --package-path connectors/macos-ax
