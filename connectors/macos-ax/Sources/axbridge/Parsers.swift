@@ -68,8 +68,9 @@ func parseLineMessages(_ rows: [String], keepMemo: Bool,
         }), index > 0 else { continue }
 
         let read = parts.suffix(from: index + 1).contains("Read")
+        // LINE uses the same AX string for a sender prefix and the first part of a comma-containing body.
+        if useOCRForUnknownDirection && !keepMemo && !read { return nil }
         let hasSender = index > 1 && !parts[0].isEmpty
-        if useOCRForUnknownDirection && !keepMemo && !read && !hasSender { return nil }
         let outgoing = keepMemo || read || !hasSender
         let bodyStart = outgoing && !parts[0].isEmpty ? 0 : 1
         let body = parts[bodyStart..<index].joined(separator: separator)
