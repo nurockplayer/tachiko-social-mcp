@@ -171,9 +171,8 @@ struct Line {
             return (target, list)
         }
         let messages: [LineMessage]
-        if let (target, list) = try readableList() ?? recover(name, read: readableList),
-           let parsed = try readMessages(list, in: target, name: name, limit: limit) {
-            messages = parsed
+        if let (target, list) = try readableList() ?? recover(name, read: readableList) {
+            messages = try await readMessages(list, in: target, name: name, limit: limit)
             reportPath("read", "Accessibility")
         } else {
             let target = window(name) ?? target
@@ -219,22 +218,26 @@ struct Line {
             }
     }
 
+    @MainActor
     private func readMessages(_ list: AXUIElement, in target: AXUIElement, name: String,
-                              limit: Int?) throws -> [LineMessage]? {
+                              limit: Int?) async throws -> [LineMessage] {
         let scrollbar = messageScrollbar(list, in: target)
         let original: Double? = scrollbar?.attribute("AXValue")
-        let useOCRForUnknownDirection: Bool
+        let keepMemo = name == "Keep Memo"
+        var canUseOCR: Bool
         if #available(macOS 14, *) {
-            useOCRForUnknownDirection = CGPreflightScreenCaptureAccess()
+            canUseOCR = !keepMemo && CGPreflightScreenCaptureAccess()
         } else {
-            useOCRForUnknownDirection = false
+            canUseOCR = false
         }
-        let result: Result<[LineMessage]?, Error> = Result {
+        let result: Result<[LineMessage], Error>
+        do {
             if let scrollbar, let original, original < 1 {
                 try scrollbar.set("AXValue", NSNumber(value: 1), "Show newest LINE messages")
                 allowUIUpdate()
             }
             var values: [Int: String] = [:]
+            var outgoingByRow: [Int: Bool] = [:]
             var previousFirst: Int?
             while true {
                 let rows = list.children
@@ -242,24 +245,63 @@ struct Line {
                     messageValue(row).map { (rows.count - index, row, $0) }
                 }
                 for (index, _, value) in page { values[index] = value }
-                guard let messages = parseLineMessages(values.keys.sorted(by: >).compactMap { values[$0] },
-                                                       keepMemo: name == "Keep Memo",
-                                                       useOCRForUnknownDirection: useOCRForUnknownDirection)
-                else { return nil }
+                let ordered = values.sorted { $0.key > $1.key }
+                let viewport = list.frame
+                var visibleRows: [Int: CGRect] = [:]
+                if canUseOCR, let viewport {
+                    for (index, row, _) in page where outgoingByRow[index] == nil {
+                        if let frame = row.frame, frame.intersects(viewport) {
+                            visibleRows[index] = frame
+                        }
+                    }
+                }
+                var candidates: [(index: Int, time: String, frame: CGRect)] = []
+                let messages = parseLineMessages(ordered.map(\.value), keepMemo: keepMemo) { offset, time in
+                    let index = ordered[offset].key
+                    if let frame = visibleRows[index] {
+                        candidates.append((index, time, frame))
+                    }
+                    return nil
+                }
+                if let viewport, !candidates.isEmpty {
+                    do {
+                        let text = try await lineWindowText(process: process, window: target, title: name) { _ in viewport }
+                        let located = locatedLineMessages(text, name: name)
+                        for (index, time, frame) in candidates {
+                            let matches = located.filter {
+                                $0.message.time == time
+                                    && $0.timestamp.midY >= frame.minY && $0.timestamp.midY < frame.maxY
+                            }
+                            if matches.count == 1 {
+                                outgoingByRow[index] = matches[0].message.direction == "out"
+                            }
+                        }
+                    } catch {
+                        reportPath("read direction", "Accessibility (Vision OCR capture failed)")
+                        canUseOCR = false
+                    }
+                }
                 guard let limit, messages.count < limit, let first = page.first, first.0 != previousFirst
-                else { return messages }
+                else { break }
                 previousFirst = first.0
                 if let scrollbar, let position: Double = scrollbar.attribute("AXValue"),
                    let viewport = list.frame, let content = rows.last?.frame, content.height > viewport.height {
-                    guard position > 0 else { return messages }
+                    guard position > 0 else { break }
                     let step = Double(viewport.height * 0.8 / (content.height - viewport.height))
                     try scrollbar.set("AXValue", NSNumber(value: max(0, position - step)), "Show older LINE messages")
                 } else {
                     guard AXUIElementPerformAction(first.1, "AXScrollToVisible" as CFString) == .success
-                    else { return messages }
+                    else { break }
                 }
                 allowUIUpdate()
             }
+            let ordered = values.sorted { $0.key > $1.key }
+            let messages = parseLineMessages(ordered.map(\.value), keepMemo: keepMemo) { offset, _ in
+                outgoingByRow[ordered[offset].key]
+            }
+            result = .success(messages)
+        } catch {
+            result = .failure(error)
         }
         if let scrollbar, let original, (scrollbar.attribute("AXValue") as Double?) != original {
             try scrollbar.set("AXValue", NSNumber(value: original), "Restore LINE message scroll position")

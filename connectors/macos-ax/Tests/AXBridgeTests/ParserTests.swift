@@ -31,8 +31,6 @@ struct ParserTests {
     }
 
     @Test func UnreadMessageWithCommaUsesLayout() throws {
-        #expect(parseLineMessages(["Hello, how are you?, 9:20 AM"], keepMemo: false,
-                                  useOCRForUnknownDirection: true) == nil)
         let window = LineWindowText(frame: CGRect(x: 0, y: 0, width: 400, height: 300), labels: [
             .init(text: "Hello, how are you?", frame: CGRect(x: 200, y: 50, width: 180, height: 16)),
             .init(text: "9:20 AM", frame: CGRect(x: 135, y: 55, width: 55, height: 12)),
@@ -47,6 +45,29 @@ struct ParserTests {
         ])
     }
 
+    @Test func VisibleDirectionKeepsOlderAXRows() {
+        let rows = [
+            "Yesterday",
+            "Example Sender, Older message, 9:20 AM",
+            "Today",
+            "Hello, how are you?, 9:20 AM",
+            "Example Sender, Yes, thank you, 9:20 AM",
+            "Already read, 9:20 AM, Read",
+        ]
+        let outgoingByRow = [3: true, 4: false, 5: false]
+        let messages = parseLineMessages(rows, keepMemo: false) { offset, _ in outgoingByRow[offset] }
+        #expect(messages == [
+            LineMessage(sender: "Example Sender", text: "Older message", time: "9:20 AM",
+                        date: "Yesterday", direction: "in", read: false),
+            LineMessage(sender: "Me", text: "Hello, how are you?", time: "9:20 AM",
+                        date: "Today", direction: "out", read: false),
+            LineMessage(sender: "Example Sender", text: "Yes, thank you", time: "9:20 AM",
+                        date: "Today", direction: "in", read: false),
+            LineMessage(sender: "Me", text: "Already read", time: "9:20 AM",
+                        date: "Today", direction: "out", read: true),
+        ])
+    }
+
     @Test func IncomingMessageParsesFromAX() {
         let incoming = "Alice, Hello, 9:15 AM"
         let senderless = ", Hi Alice, 9:16 AM"
@@ -56,11 +77,10 @@ struct ParserTests {
                              date: nil, direction: "out", read: false)
         #expect(parseLineMessages([incoming], keepMemo: false) == [alice])
         #expect(parseLineMessages([incoming, senderless], keepMemo: false) == [alice, me])
-        #expect(parseLineMessages([incoming, senderless], keepMemo: false, useOCRForUnknownDirection: true) == nil)
     }
 
     @Test func KeepMemoDirectionAndNullDate() throws {
-        let messages = try #require(parseLineMessages(["Note, with a comma, 9:20 AM"], keepMemo: true))
+        let messages = parseLineMessages(["Note, with a comma, 9:20 AM"], keepMemo: true)
         let message = try #require(messages.first)
         #expect(message.direction == "out")
         #expect(message.text == "Note, with a comma")

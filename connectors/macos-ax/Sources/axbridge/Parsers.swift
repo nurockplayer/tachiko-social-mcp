@@ -53,10 +53,10 @@ func parseLineChat(_ title: String) -> LineChat? {
 }
 
 func parseLineMessages(_ rows: [String], keepMemo: Bool,
-                       useOCRForUnknownDirection: Bool = false) -> [LineMessage]? {
+                       outgoingAt: (Int, String) -> Bool? = { _, _ in nil }) -> [LineMessage] {
     var date: String?
     var messages: [LineMessage] = []
-    for row in rows {
+    for (rowIndex, row) in rows.enumerated() {
         if row.range(of: #"^(?:[A-Z][a-z]+ \d{1,2}, \d{4}|Today|Yesterday)$"#,
                      options: .regularExpression) != nil {
             date = row
@@ -68,10 +68,9 @@ func parseLineMessages(_ rows: [String], keepMemo: Bool,
         }), index > 0 else { continue }
 
         let read = parts.suffix(from: index + 1).contains("Read")
-        // LINE uses the same AX string for a sender prefix and the first part of a comma-containing body.
-        if useOCRForUnknownDirection && !keepMemo && !read { return nil }
         let hasSender = index > 1 && !parts[0].isEmpty
-        let outgoing = keepMemo || read || !hasSender
+        // A sender prefix and the first part of a comma-containing body look the same in AX.
+        let outgoing = keepMemo || read || !hasSender || outgoingAt(rowIndex, parts[index]) == true
         let bodyStart = outgoing && !parts[0].isEmpty ? 0 : 1
         let body = parts[bodyStart..<index].joined(separator: separator)
         messages.append(LineMessage(sender: outgoing ? "Me" : parts[0], text: body,

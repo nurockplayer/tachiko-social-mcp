@@ -84,11 +84,17 @@ func recognizeLineChats(_ window: LineWindowText) throws -> [LineChat] {
 }
 
 func recognizeLineMessages(_ window: LineWindowText, name: String) throws -> [LineMessage] {
+    let messages = locatedLineMessages(window, name: name).map(\.message)
+    guard !messages.isEmpty else { throw BridgeError("Vision OCR could not identify visible LINE message rows") }
+    return messages
+}
+
+func locatedLineMessages(_ window: LineWindowText, name: String) -> [(message: LineMessage, timestamp: CGRect)] {
     let clock = #"^\d{1,2}:\d{2}(?:\s?[AP]M)?$"#
     let dateLabel = #"^(?:[A-Z][a-z]+ \d{1,2}, \d{4}|Today|Yesterday)$"#
     var date: String?
     var pending: [LineWindowText.Label] = []
-    var messages: [LineMessage] = []
+    var messages: [(message: LineMessage, timestamp: CGRect)] = []
     var labels = window.labels[...]
     while let label = labels.popFirst() {
         if label.text.range(of: dateLabel, options: .regularExpression) != nil {
@@ -105,16 +111,16 @@ func recognizeLineMessages(_ window: LineWindowText, name: String) throws -> [Li
             let bubble = pending.filter { $0.text != "Read" }
             let right = name == "Keep Memo" || bubble.last.map { $0.frame.midX > label.frame.midX } == true
             if !bubble.isEmpty {
-                messages.append(LineMessage(sender: right ? "Me" : name,
-                                            text: bubble.map(\.text).joined(separator: "\n"),
-                                            time: label.text, date: date, direction: right ? "out" : "in",
-                                            read: right && pending.contains { $0.text == "Read" }))
+                let message = LineMessage(sender: right ? "Me" : name,
+                                          text: bubble.map(\.text).joined(separator: "\n"),
+                                          time: label.text, date: date, direction: right ? "out" : "in",
+                                          read: right && pending.contains { $0.text == "Read" })
+                messages.append((message, label.frame))
             }
             pending.removeAll()
         } else {
             pending.append(label)
         }
     }
-    guard !messages.isEmpty else { throw BridgeError("Vision OCR could not identify visible LINE message rows") }
     return messages
 }

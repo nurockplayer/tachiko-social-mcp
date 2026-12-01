@@ -28,8 +28,9 @@ rows when necessary. The requested limit is a maximum and messages stay oldest
 first. A message with no preceding date separator has `date: null`. LINE
 omits the sender on outgoing rows. Those rows use `Me` as the sender.
 Outside Keep Memo, the AX text alone can be ambiguous when a row has a comma
-and no read receipt. The CLI uses OCR for those reads to infer direction
-from the message layout.
+and no read receipt. With Screen Recording permission, the CLI uses OCR to
+infer direction for those rows while they are visible and gathers the message
+history through AX.
 
 If LINE's AX tree is unavailable, the CLI attempts to recover it while LINE
 keeps running. The OCR fallback reads only the visible region of the requested
