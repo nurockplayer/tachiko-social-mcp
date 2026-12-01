@@ -18,23 +18,36 @@ struct ParserTests {
         let rows = [
             "An opening line, 8:12 AM",
             "November 28, 2026",
-            "Example Sender, First line, with a comma\nsecond line, 9:15 AM",
+            "First line, with a comma\nsecond line, 9:15 AM, Read",
             "Received, thank you, 9:17 AM, Read",
-            "Example Sender, sample.pdf, 9:19 AM, 879 KB",
         ]
         #expect(parseLineMessages(rows, keepMemo: false) == [
             LineMessage(sender: "Me", text: "An opening line", time: "8:12 AM", date: nil, direction: "out", read: false),
-            LineMessage(sender: "Example Sender", text: "First line, with a comma\nsecond line", time: "9:15 AM",
-                        date: "November 28, 2026", direction: "in", read: false),
+            LineMessage(sender: "Me", text: "First line, with a comma\nsecond line", time: "9:15 AM",
+                        date: "November 28, 2026", direction: "out", read: true),
             LineMessage(sender: "Me", text: "Received, thank you", time: "9:17 AM",
                         date: "November 28, 2026", direction: "out", read: true),
-            LineMessage(sender: "Example Sender", text: "sample.pdf", time: "9:19 AM",
-                        date: "November 28, 2026", direction: "in", read: false),
+        ])
+    }
+
+    @Test func UnreadMessageWithCommaUsesLayout() throws {
+        #expect(parseLineMessages(["Hello, how are you?, 9:20 AM"], keepMemo: false) == nil)
+        let window = LineWindowText(frame: CGRect(x: 0, y: 0, width: 400, height: 300), labels: [
+            .init(text: "Hello, how are you?", frame: CGRect(x: 200, y: 50, width: 180, height: 16)),
+            .init(text: "9:20 AM", frame: CGRect(x: 135, y: 55, width: 55, height: 12)),
+            .init(text: "Yes, thank you", frame: CGRect(x: 20, y: 85, width: 110, height: 16)),
+            .init(text: "9:21 AM", frame: CGRect(x: 140, y: 90, width: 55, height: 12)),
+        ])
+        #expect(try recognizeLineMessages(window, name: "Example Chat") == [
+            LineMessage(sender: "Me", text: "Hello, how are you?", time: "9:20 AM",
+                        date: nil, direction: "out", read: false),
+            LineMessage(sender: "Example Chat", text: "Yes, thank you", time: "9:21 AM",
+                        date: nil, direction: "in", read: false),
         ])
     }
 
     @Test func KeepMemoDirectionAndNullDate() throws {
-        let messages = parseLineMessages(["Note, with a comma, 9:20 AM"], keepMemo: true)
+        let messages = try #require(parseLineMessages(["Note, with a comma, 9:20 AM"], keepMemo: true))
         let message = try #require(messages.first)
         #expect(message.direction == "out")
         #expect(message.text == "Note, with a comma")

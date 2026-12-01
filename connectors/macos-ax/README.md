@@ -27,8 +27,9 @@ the top to watch for new messages. Opening a LINE chat can mark it read.
 rows when necessary. The requested limit is a maximum and messages stay oldest
 first. A message with no preceding date separator has `date: null`. LINE
 omits the sender on outgoing rows. Those rows use `Me` as the sender.
-A senderless row with a comma and no read receipt is ambiguous in the plain
-AX value outside Keep Memo.
+Outside Keep Memo, the AX text alone can be ambiguous when a row has a comma
+and no read receipt. The CLI uses OCR for those reads to infer direction
+from the message layout.
 
 If LINE's AX tree is unavailable, the CLI attempts to recover it while LINE
 keeps running. The OCR fallback reads only the visible region of the requested
@@ -37,7 +38,9 @@ OCR infers message direction from the layout and uses the chat name for
 incoming messages.
 
 LINE send activates LINE, raises the requested chat, and restores the
-previously frontmost app after sending. It refuses to replace a composer draft.
+previously frontmost app after sending. It verifies that search returns one
+exact match and focuses that chat, even when a same-named window is already
+open. It refuses to send if the recipient is ambiguous or the composer has a draft.
 
 `notifications` reads the local Notification Center database in read-only
 mode. It leaves app focus and chat read state alone. It returns delivered

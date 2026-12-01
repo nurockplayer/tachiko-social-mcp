@@ -104,8 +104,10 @@ struct Line {
         return chats
     }
 
-    private func chatWindow(_ name: String, reopen: Bool = false) throws -> AXUIElement {
-        if !reopen, let open = window(name) { return open }
+    private func chatWindow(_ name: String, verifyRecipient: Bool = false) throws -> AXUIElement {
+        let open = app.windows.filter { $0.title == name }
+        if !verifyRecipient, let existing = open.first { return existing }
+        if verifyRecipient, open.count > 1 { throw BridgeError("Multiple open LINE chats have that name") }
         func searchField() -> (AXUIElement, AXUIElement)? {
             guard let main = window("LINE"),
                   let search = main.descendants(stopAtLists: true).first(where: { $0.role == "AXTextField" })
@@ -114,15 +116,39 @@ struct Line {
         }
         guard let (main, search) = try searchField() ?? recover("LINE", read: searchField)
         else { throw BridgeError("LINE search field is unavailable") }
+        let scope: AXUIElement
+        if verifyRecipient {
+            guard let searchPane: AXUIElement = search.attribute("AXParent")
+            else { throw BridgeError("Cannot verify LINE search results") }
+            scope = searchPane
+            try main.perform("AXRaise", "Raise LINE search window")
+            allowUIUpdate()
+            guard let focused: AXUIElement = app.attribute("AXFocusedWindow"), CFEqual(focused, main)
+            else { throw BridgeError("LINE search window did not take focus") }
+        } else {
+            scope = main
+        }
         let previous = search.value
         try search.set("AXValue", name as CFString, "Search LINE chats")
         let result: Result<AXUIElement, Error> = Result {
             allowUIUpdate()
-            guard let hit = main.descendants().first(where: { $0.role == "AXButton" && $0.title == name })
+            let nodes = Array(scope.descendants())
+            if verifyRecipient, nodes.contains(where: { $0.role.isEmpty }) {
+                throw BridgeError("Cannot verify all LINE search results")
+            }
+            let hits = nodes.filter { $0.role == "AXButton" && $0.title == name }
+            if hits.count > 1 { throw BridgeError("LINE search returned multiple chats with that name") }
+            guard let hit = hits.first
             else { throw BridgeError("LINE search returned no exact chat match") }
             try hit.perform("AXPress", "Open LINE chat")
             allowUIUpdate()
             let matches = app.windows.filter { $0.title == name }
+            if verifyRecipient {
+                guard matches.count == 1, let target = matches.first,
+                      let focused: AXUIElement = app.attribute("AXFocusedWindow"), CFEqual(focused, target)
+                else { throw BridgeError("LINE search did not focus a unique matching chat window") }
+                return target
+            }
             guard let open = matches.first(where: { composer(in: $0) != nil }) ?? matches.first
             else { throw BridgeError("LINE did not open the requested chat window") }
             return open
@@ -145,8 +171,9 @@ struct Line {
             return (target, list)
         }
         let messages: [LineMessage]
-        if let (target, list) = try readableList() ?? recover(name, read: readableList) {
-            messages = try readMessages(list, in: target, name: name, limit: limit)
+        if let (target, list) = try readableList() ?? recover(name, read: readableList),
+           let parsed = try readMessages(list, in: target, name: name, limit: limit) {
+            messages = parsed
             reportPath("read", "Accessibility")
         } else {
             let target = window(name) ?? target
@@ -171,13 +198,13 @@ struct Line {
     }
 
     private func readMessages(_ list: AXUIElement, in target: AXUIElement, name: String,
-                              limit: Int?) throws -> [LineMessage] {
+                              limit: Int?) throws -> [LineMessage]? {
         let scrollbar: AXUIElement? = list.attribute("AXVerticalScrollBar")
             ?? target.descendants(stopAtLists: true).first {
                 $0.role == "AXScrollBar" && ($0.attribute("AXOrientation") as String?) == "AXVerticalOrientation"
             }
         let original: Double? = scrollbar?.attribute("AXValue")
-        let result: Result<[LineMessage], Error> = Result {
+        let result: Result<[LineMessage]?, Error> = Result {
             if let scrollbar, let original, original < 1 {
                 try scrollbar.set("AXValue", NSNumber(value: 1), "Show newest LINE messages")
                 allowUIUpdate()
@@ -190,8 +217,8 @@ struct Line {
                     messageValue(row).map { (rows.count - index, row, $0) }
                 }
                 for (index, _, value) in page { values[index] = value }
-                let messages = parseLineMessages(values.keys.sorted(by: >).compactMap { values[$0] },
-                                                 keepMemo: name == "Keep Memo")
+                guard let messages = parseLineMessages(values.keys.sorted(by: >).compactMap { values[$0] },
+                                                       keepMemo: name == "Keep Memo") else { return nil }
                 guard let limit, messages.count < limit, let first = page.first, first.0 != previousFirst
                 else { return messages }
                 previousFirst = first.0
@@ -224,14 +251,9 @@ struct Line {
         allowUIUpdate()
         guard process.isActive else { throw BridgeError("Could not activate LINE") }
 
-        var target = try chatWindow(name)
+        let target = try chatWindow(name, verifyRecipient: true)
         try target.perform("AXRaise", "Raise requested LINE chat")
         allowUIUpdate()
-        if composer(in: target) == nil {
-            target = try chatWindow(name, reopen: true)
-            try target.perform("AXRaise", "Raise reopened LINE chat")
-            allowUIUpdate()
-        }
         guard let composer = composer(in: target), let draft: String = composer.attribute("AXValue")
         else { throw BridgeError("LINE composer is unavailable") }
         guard draft.isEmpty else { throw BridgeError("LINE composer already contains a draft") }
