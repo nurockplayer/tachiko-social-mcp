@@ -31,7 +31,7 @@ async function api(path, method = 'GET', body) {
   if (!response.ok) throw Object.assign(new Error(data.error ?? `HTTP ${response.status}`), { status: response.status });
   return data;
 }
-const chatPath = (name, rest) => `/chats/${encodeURIComponent(name)}/${rest}`;
+const chatPath = (id, rest) => `/chats/${encodeURIComponent(id)}/${rest}`;
 
 let toastTimer;
 function toast(text) {
@@ -63,8 +63,8 @@ function renderChats() {
     .filter(c => !state.onlyPending || c.pending_drafts > 0)
     .sort((a, b) => activity(b) - activity(a) || a.name.localeCompare(b.name));
   list.replaceChildren(...rows.map(chat => h('li', {
-    class: chat.name === state.current ? 'active' : '',
-    onclick: () => openChat(chat.name),
+    class: chat.id === state.current ? 'active' : '',
+    onclick: () => openChat(chat),
   },
   h('div', { class: 'row' },
     h('span', { class: 'name' }, chat.name),
@@ -85,8 +85,8 @@ async function refreshChats() {
 
 // Detail ------------------------------------------------------------------
 
-function openChat(name) {
-  state.current = name;
+function openChat(chat) {
+  state.current = chat.id;
   state.draft = null;
   state.draftKey = '';
   state.threadKey = '\0';
@@ -96,14 +96,14 @@ function openChat(name) {
   detail.replaceChildren(
     h('div', { class: 'head' },
       h('button', { class: 'back', onclick: () => { state.current = null; $('app').classList.remove('open'); renderChats(); } }, '‹ 返回'),
-      h('h2', {}, name)),
+      h('h2', {}, chat.name)),
     h('div', { id: 'thread', class: 'thread' }),
     h('div', { class: 'tools', id: 'tools' }),
-    h('div', { id: 'uncertain' }),
+    h('div', { id: 'draft-status' }),
     h('div', { id: 'draft' }),
     h('div', { id: 'settings' }));
-  renderTools();
-  loadSettings(name);
+  if (chat.platform === 'line') renderTools();
+  loadSettings(chat);
   refreshDetail();
 }
 
@@ -113,9 +113,9 @@ function renderTools() {
     onclick: async () => {
       button.disabled = true;
       try {
-        const name = state.current;
-        const thread = await api(chatPath(name, 'load-thread'), 'POST');
-        if (name !== state.current) return;
+        const id = state.current;
+        const thread = await api(chatPath(id, 'load-thread'), 'POST');
+        if (id !== state.current) return;
         state.thread = thread;
         renderThread();
         toast('已載入完整對話');
@@ -147,33 +147,50 @@ function renderThread() {
     }
     nodes.push(h('div', { class: `msg ${m.direction}` }, m.text, h('time', {}, m.time)));
   }
-  if (!nodes.length) nodes.push(h('p', { class: 'empty' }, '尚無儲存的訊息。可按「載入完整對話」。'));
+  if (!nodes.length) nodes.push(h('p', { class: 'empty' }, '尚無儲存的訊息。'));
   box.replaceChildren(...nodes);
   box.scrollTop = atBottom ? box.scrollHeight : top;
 }
 
 async function refreshDetail() {
-  const name = state.current;
-  if (!name) return;
+  const id = state.current;
+  if (!id) return;
   const [thread, drafts] = await Promise.all([
-    api(chatPath(name, 'messages')), api(`/drafts?chat=${encodeURIComponent(name)}`),
+    api(chatPath(id, 'messages')), api(`/drafts?chat=${encodeURIComponent(id)}`),
   ]);
-  if (name !== state.current) return;
+  if (id !== state.current) return;
   state.thread = thread;
   renderThread();
-  renderUncertain(drafts.filter(d => d.status === 'approved'));
+  renderDraftStatus(drafts.filter(d => d.status === 'approved' || d.status === 'failed'));
   renderDraft(drafts.find(d => d.status === 'pending') ?? null);
 }
 
-function renderUncertain(drafts) {
-  const slot = $('uncertain');
+function renderDraftStatus(drafts) {
+  const slot = $('draft-status');
   if (!slot) return;
-  const key = drafts.map(d => `${d.id}:${d.revision}`).join();
+  const key = drafts.map(d => `${d.id}:${d.revision}:${d.status}`).join();
   if (slot.dataset.key === key) return;
   slot.dataset.key = key;
-  slot.replaceChildren(...drafts.map(d => h('div', { class: 'card' },
-    h('div', { class: 'note err' }, `送出結果不確定：寄給「${d.chat}」的這則草稿已送出但未確認。請先到 LINE 確認對話，確認前不要重送。`),
-    h('p', { class: 'msg out' }, d.text))));
+  slot.replaceChildren(...drafts.map(d => {
+    if (d.status === 'approved') {
+      return h('div', { class: 'card' },
+        h('div', { class: 'note err' }, '送出結果不確定。請先到 LINE 確認對話，確認前不要重送。'),
+        h('p', { class: 'msg out' }, d.text));
+    }
+    const retry = h('button', {
+      onclick: async () => {
+        retry.disabled = true;
+        try {
+          await api(`/drafts/${d.id}/regenerate`, 'POST', { revision: d.revision });
+          await refreshAll();
+        } catch (err) {
+          toast(explain(err));
+          retry.disabled = false;
+        }
+      },
+    }, '重試');
+    return h('div', { class: 'card' }, h('div', { class: 'note err' }, `草稿產生失敗：${d.reason}`), retry);
+  }));
 }
 
 // Draft card --------------------------------------------------------------
@@ -183,7 +200,8 @@ function renderDraft(draft, force = false) {
   if (!slot) return;
   force ||= state.forceDraft;
   state.forceDraft = false;
-  const key = draft ? `${draft.id}:${draft.revision}:${draft.status}` : 'none';
+  const chat = state.chats.find(c => c.id === state.current);
+  const key = draft ? `${draft.id}:${draft.revision}:${chat.mode}` : 'none';
   const area = slot.querySelector('textarea');
   if (!force && key === state.draftKey) return;
   if (!force && area && area.value !== state.draft?.text) {
@@ -197,11 +215,10 @@ function renderDraft(draft, force = false) {
   }
   state.draftKey = key;
   state.draft = draft;
-  slot.replaceChildren(draftCard(draft));
+  slot.replaceChildren(draftCard(draft, chat));
 }
 
-function draftCard(draft) {
-  const name = state.current;
+function draftCard(draft, { id, name, mode, platform }) {
   const message = h('div', {});
   const note = (text, cls = '') => message.replaceChildren(h('div', { class: `note ${cls}` }, text));
   const generate = label => h('button', {
@@ -209,7 +226,7 @@ function draftCard(draft) {
     onclick: async e => {
       e.target.disabled = true;
       try {
-        await api(chatPath(name, 'drafts'), 'POST');
+        await api(chatPath(id, 'drafts'), 'POST');
         await refreshAll();
       } catch (err) {
         note(explain(err), 'err');
@@ -236,18 +253,24 @@ function draftCard(draft) {
     }
     lock(false);
   };
+  const copyOnly = platform === 'discord' || mode === 'suggest';
   const send = h('button', {
     class: 'primary',
     onclick: guard(async () => {
       const text = area.value.trim();
       if (!text) throw new Error('內容不可為空');
+      if (copyOnly) {
+        await navigator.clipboard.writeText(text);
+        toast('已複製草稿');
+        return;
+      }
       let current = draft;
       if (text !== draft.text) current = await api(`/drafts/${draft.id}`, 'PATCH', { revision: draft.revision, text });
       await api(`/drafts/${draft.id}/approve`, 'POST', { revision: current.revision });
       toast(`已送出給 ${name}`);
       await refreshAll(true);
     }),
-  }, `送出給 ${name}`);
+  }, copyOnly ? '複製' : `送出給 ${name}`);
   const regen = h('button', {
     onclick: guard(async () => {
       await api(`/drafts/${draft.id}/regenerate`, 'POST', { revision: draft.revision });
@@ -280,11 +303,12 @@ async function refreshAll(force = false) {
 
 // Settings ----------------------------------------------------------------
 
-async function loadSettings(name) {
+async function loadSettings({ id, name, platform }) {
   const slot = $('settings');
-  const contact = await api(chatPath(name, 'contact')).catch(() => null);
-  if (!contact || name !== state.current) return;
-  const mode = h('select', {}, ...Object.entries(MODE_LABEL).map(([v, l]) => h('option', { value: v, selected: v === contact.mode }, l)));
+  const contact = await api(chatPath(id, 'contact')).catch(() => null);
+  if (!contact || id !== state.current) return;
+  const modes = Object.keys(MODE_LABEL).filter(mode => platform === 'line' || mode === 'ignore' || mode === 'suggest');
+  const mode = h('select', {}, ...modes.map(v => h('option', { value: v, selected: v === contact.mode }, MODE_LABEL[v])));
   const explainer = h('p', { class: 'hint' }, MODES[contact.mode]);
   mode.onchange = () => { explainer.textContent = MODES[mode.value]; };
   const auto = h('input', { type: 'checkbox', checked: contact.auto_draft });
@@ -293,12 +317,12 @@ async function loadSettings(name) {
 
   const save = async () => {
     try {
-      const next = await api(chatPath(name, 'contact'), 'PATCH',
+      const next = await api(chatPath(id, 'contact'), 'PATCH',
         { mode: mode.value, auto_draft: auto.checked, profile: profile.value });
       toast('設定已儲存');
       contact.mode = next.mode;
       area.replaceChildren();
-      await refreshChats();
+      await refreshAll();
     } catch (e) {
       area.replaceChildren(h('div', { class: 'note err' }, explain(e)));
     }

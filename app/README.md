@@ -31,39 +31,49 @@ pnpm -C app start
 curl http://127.0.0.1:3419/health
 ```
 
-The first successful poll establishes a baseline. Later polls cache incoming
-previews and draft replies by default. Automatic thread loads are limited to
-`auto` contacts with `auto_draft` enabled. Any explicit load opens LINE and
-can send a read receipt. The hub sends immediately in `auto` mode.
+The hub requires an `axbridge` build with the `notifications` command and
+permission to read the macOS Notification Center database. The first poll
+starts at the current time. Later polls resume from the last stored delivery
+time and draft replies to new LINE and Discord chat notifications by default.
+Polling Notification Center leaves both apps in their current state. Discord
+notifications without a channel ID are outside the chat inbox.
+
+Automatic thread loads are limited to LINE `auto` contacts with `auto_draft`
+enabled. Loading a thread opens LINE and can send a read receipt. The hub
+sends immediately for LINE `auto` contacts. Discord defaults to `suggest`.
+Copy a Discord draft to send it manually.
 
 ## Web inbox
 
 With the hub running, open `http://127.0.0.1:3419/` to review drafts, edit and
-approve or reject them, and change contact modes. The static files are in
-`app/web/` and use only the HTTP API below.
+approve or reject them, retry failed drafts with **重試**, and change contact
+modes. The static files are in `app/web/` and use only the HTTP API below.
 
 ## HTTP API
 
-Use `http://127.0.0.1:<port>`. URL-encode chat names, and use
+Use `http://127.0.0.1:<port>`. Use the chat `id` returned by `GET /chats`
+in paths and query parameters, and URL-encode it. IDs use `line:<title>`
+or `discord:<channelId>`. Use
 `Content-Type: application/json` for JSON request bodies.
 
 | Method and path | Request or result |
 | --- | --- |
 | `GET /health` | API liveness |
-| `GET /chats` | Chats with mode and pending draft count |
-| `GET /chats/:chat/messages` | Stored thread, optionally limited by `?limit=N` |
-| `POST /chats/:chat/load-thread` | Open LINE, store and return the thread |
+| `GET /chats` | Chats with id, display name, platform, mode and pending draft count |
+| `GET /chats/:chatId/messages` | Stored thread, optionally limited by `?limit=N` |
+| `POST /chats/:chatId/load-thread` | Open LINE, store and return the thread |
 | `GET /messages/search?q=…` | Search stored messages, optionally with `chat` and `limit` |
-| `GET /chats/:chat/contact` | Mode, auto-draft setting and style profile |
-| `PATCH /chats/:chat/contact` | Update any of `mode`, `auto_draft`, `profile` |
+| `GET /chats/:chatId/contact` | Mode, auto-draft setting and style profile |
+| `PATCH /chats/:chatId/contact` | Update any of `mode`, `auto_draft`, `profile` |
 | `GET /drafts` | Latest draft revisions, optionally with `?chat=…` |
-| `POST /chats/:chat/drafts` | Generate a reply from the stored thread |
-| `POST /drafts/:id/regenerate` | Generate a new revision using `{"revision":1}` |
+| `POST /chats/:chatId/drafts` | Generate a reply from the stored thread |
+| `POST /drafts/:id/regenerate` | Retry a failed draft or regenerate a pending draft using `{"revision":1}` |
 | `PATCH /drafts/:id` | Edit with `{"revision":1,"text":"New reply"}` |
 | `POST /drafts/:id/approve` | Approve and send with `{"revision":1}` |
 | `POST /drafts/:id/reject` | Reject with `{"revision":1}` |
 
-An approval or edit requires the current pending revision. If LINE's send
+Failed drafts include a `reason`. A successful retry creates a pending
+revision. An approval or edit requires the current pending revision. If LINE's send
 outcome is uncertain, the revision remains `approved`. Check the conversation
 in LINE before attempting another send. The audit table records send attempts
 and mode changes without message bodies.
@@ -77,7 +87,9 @@ Claude Code.
 claude mcp add --transport stdio tachiko-social -- pnpm -C "$PWD/app" mcp
 ```
 
-MCP reads the stored thread. A `confirm` contact's MCP send creates a pending
+Use the `id` from `list_chats` for MCP tools that take a `chat` argument.
+`regenerate_draft` takes the current draft `id` and `revision` from `list_drafts`.
+A LINE `confirm` contact's MCP send creates a pending
 draft. To allow a specific local MCP registration to approve sends, add a
 label to `mcpApprovers` and pass the same label in its launch environment, for
 example `claude mcp add --transport stdio tachiko-social --env TACHIKO_SOCIAL_MCP_CLIENT=reviewer -- pnpm -C "$PWD/app" mcp`.

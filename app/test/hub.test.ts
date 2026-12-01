@@ -8,13 +8,25 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { afterEach, expect, it, vi } from 'vitest';
 import { createApi } from '../src/api.ts';
 import { FakeConnector, lineConnector } from '../src/connector.ts';
-import type { Message } from '../src/connector.ts';
+import type { Message, Notification } from '../src/connector.ts';
 import { createBackend } from '../src/drafter.ts';
 import type { DraftContext } from '../src/drafter.ts';
 import { Hub, Watcher } from '../src/hub.ts';
 import { Store } from '../src/store.ts';
 
 const reply = { text: 'See you at the park!', needs_review: false, reason: '' };
+const chatA = 'line:Contact A';
+const preview = 'Meet at the park?';
+const baseline = Date.now() / 1000;
+const delivery = baseline + 60;
+let recordId = 0;
+function notification(title: string, fields: Partial<Notification> = {}): Notification {
+  return {
+    platform: 'line', title, subtitle: null, body: preview, threadId: null, messageId: null,
+    deliveredAt: delivery, recordId: ++recordId, ...fields,
+  };
+}
+
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   while (cleanup.length) await cleanup.pop()!();
@@ -22,9 +34,6 @@ afterEach(async () => {
 
 function setup(path = ':memory:') {
   const connector = new FakeConnector();
-  connector.chats = ['Contact A', 'Contact B'].map(name => ({
-    name, preview: 'Old message', time: '10:00', unread: 1,
-  }));
   const store = new Store(path);
   cleanup.push(() => store.close());
   const backend = vi.fn(async (_context: DraftContext) => reply);
@@ -33,12 +42,13 @@ function setup(path = ':memory:') {
 }
 
 function arrive(connector: FakeConnector, chat: string) {
-  const preview = 'Meet at the park?';
-  const time = '10:10';
-  connector.chats = connector.chats.map(row => row.name === chat ? { ...row, preview, time } : row);
+  connector.records.push(notification(chat));
+  const delivered = new Date(delivery * 1000);
+  const date = delivered.toLocaleDateString('sv-SE');
+  const time = delivered.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
   connector.threads.set(chat, [
-    { sender: 'self', text: 'Want to walk?', time: '10:05', date: '2026-11-30', direction: 'out', read: true },
-    { sender: chat, text: preview, time, date: '2026-11-30', direction: 'in', read: true },
+    { sender: 'self', text: 'Want to walk?', time: '10:05', date, direction: 'out', read: true },
+    { sender: chat, text: preview, time, date, direction: 'in', read: true },
   ]);
 }
 
@@ -63,25 +73,24 @@ async function apiFor(hub: Hub, approvers: string[] = []) {
   };
 }
 
-it('baselines, drafts once for a new preview, and ignores an unread decrease without opening LINE', async () => {
+it('baselines and drafts once for a new LINE notification without opening LINE', async () => {
   const { watcher, hub, store, backend, connector } = setup();
+  connector.records.push(notification('Contact B', { deliveredAt: baseline - 60 }));
   await watcher.poll();
-  expect(store.chats()).toHaveLength(2);
+  expect(store.chats()).toEqual([]);
   expect(store.drafts()).toEqual([]);
-  expect(hub.thread('Contact A')).toEqual([]);
   expect(backend).not.toHaveBeenCalled();
 
   arrive(connector, 'Contact A');
-  connector.chats[0].unread = 2;
   await watcher.poll();
-  connector.chats[0].unread = 1;
-  await watcher.poll();
-  expect(hub.thread('Contact A')).toEqual([
-    expect.objectContaining({ text: 'Meet at the park?', direction: 'in', date: null }),
+  await new Watcher(hub).poll();
+  expect(hub.thread(chatA)).toEqual([
+    expect.objectContaining({ text: preview, direction: 'in' }),
   ]);
-  expect(hub.thread('Contact B')).toEqual([]);
   expect(store.drafts()).toEqual([expect.objectContaining({ ...reply, status: 'pending', revision: 1 })]);
-  expect(store.chats()[0]).toMatchObject({ name: 'Contact A', unread: 1, pending_drafts: 1 });
+  expect(store.chats()).toEqual([
+    expect.objectContaining({ id: chatA, platform: 'line', name: 'Contact A', pending_drafts: 1 }),
+  ]);
   expect(backend).toHaveBeenCalledExactlyOnceWith({
     profile: '', recent: [{ direction: 'in', text: 'Meet at the park?' }], examples: [],
   });
@@ -89,10 +98,118 @@ it('baselines, drafts once for a new preview, and ignores an unread decrease wit
   expect(connector.sends).toEqual([]);
 });
 
+it('groups Discord by channel, dedupes message ids and refuses approval', async () => {
+  const { hub, store, watcher, connector, backend } = setup();
+  const { request } = await apiFor(hub);
+  await watcher.poll();
+  const channel = { platform: 'discord', threadId: '103' } as const;
+  const first = notification('Contact A', { ...channel, messageId: '201', body: 'First message' });
+  connector.records.push(first,
+    notification('Updated title', { ...channel, messageId: '202', body: 'Second message' }),
+    { ...first, recordId: ++recordId });
+  await watcher.poll();
+  expect(store.chats()).toEqual([
+    expect.objectContaining({ id: 'discord:103', platform: 'discord', name: 'Updated title', mode: 'suggest' }),
+  ]);
+  const thread = await request('/chats/discord%3A103/messages');
+  expect(thread.body).toEqual([first.body, 'Second message'].map(text => expect.objectContaining({ text, direction: 'in' })));
+  const drafts = store.drafts('discord:103');
+  expect(drafts.map(draft => draft.status)).toEqual(['pending', 'pending']);
+  expect(backend.mock.calls.map(([context]) => context.recent.map(turn => turn.text)))
+    .toEqual([['First message'], ['First message', 'Second message']]);
+  expect(await request(`/drafts/${drafts[0].id}/approve`, 'POST', { revision: 1 })).toEqual({
+    status: 403, body: { error: 'Discord sending not supported yet' },
+  });
+  expect(connector.reads).toEqual([]);
+  expect(connector.sends).toEqual([]);
+});
+
+it('stores the backend error and regenerates the failed revision through the API', async () => {
+  const { hub, store, watcher, connector, backend } = setup();
+  const { request } = await apiFor(hub);
+  backend.mockRejectedValueOnce(new Error('Model unavailable'));
+  await watcher.poll();
+  arrive(connector, 'Contact A');
+  await watcher.poll();
+  await watcher.poll();
+  const [failed] = store.drafts();
+  expect(store.drafts()).toHaveLength(1);
+  expect(failed).toMatchObject({ chat: chatA, status: 'failed', reason: 'Model unavailable', revision: 1 });
+  const result = await request(`/drafts/${failed.id}/regenerate`, 'POST', { revision: 1 });
+  expect(result.status).toBe(200);
+  expect(result.body).toMatchObject({ ...reply, id: failed.id, status: 'pending', revision: 2 });
+});
+
+it('resumes a notification draft after restarting during backend generation', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tachiko-hub-test-'));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'test.sqlite');
+  const store = new Store(path);
+  const connector = new FakeConnector();
+  const started = Promise.withResolvers<void>();
+  const backend = vi.fn(() => {
+    started.resolve();
+    return new Promise<never>(() => {});
+  });
+  const watcher = new Watcher(new Hub(store, connector, backend));
+  try {
+    await watcher.poll();
+    arrive(connector, 'Contact A');
+    void watcher.poll();
+    await started.promise;
+    await watcher.poll();
+    expect(backend).toHaveBeenCalledOnce();
+    expect(store.drafts()).toEqual([]);
+  } finally {
+    store.close();
+  }
+
+  const resumed = setup(path);
+  await resumed.watcher.poll();
+  resumed.connector.records = connector.records;
+  await resumed.watcher.poll();
+  expect(resumed.backend).toHaveBeenCalledExactlyOnceWith({
+    profile: '', recent: [{ direction: 'in', text: preview }], examples: [],
+  });
+  expect(resumed.hub.thread(chatA)).toHaveLength(1);
+  expect(resumed.store.drafts()).toEqual([expect.objectContaining({ chat: chatA, status: 'pending', revision: 1 })]);
+});
+
+it('preserves existing LINE chats, policy, messages, and drafts when assigning chat ids', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tachiko-hub-test-'));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'test.sqlite');
+  const legacy = new DatabaseSync(path);
+  try {
+    legacy.exec(`
+      CREATE TABLE chats (name TEXT PRIMARY KEY, preview TEXT, time TEXT, unread INTEGER);
+      CREATE TABLE contacts (chat TEXT PRIMARY KEY REFERENCES chats(name), mode TEXT, auto_draft INTEGER, profile TEXT);
+      CREATE TABLE messages (chat TEXT REFERENCES chats(name), position INTEGER, sender TEXT, text TEXT,
+        time TEXT, date TEXT, direction TEXT, read INTEGER, provisional INTEGER, PRIMARY KEY (chat, position));
+      CREATE TABLE drafts (id TEXT, revision INTEGER, chat TEXT REFERENCES chats(name), text TEXT,
+        needs_review INTEGER, reason TEXT, status TEXT, PRIMARY KEY (id, revision));
+      CREATE TABLE audit (id INTEGER PRIMARY KEY, chat TEXT REFERENCES chats(name), action TEXT, detail TEXT);
+      INSERT INTO chats VALUES ('Contact A', 'Old message', '10:00', 1), ('line:Contact A', '', '', 0);
+      INSERT INTO contacts VALUES ('Contact A', 'suggest', 1, 'Keep it short'), ('line:Contact A', 'auto', 1, '');
+      INSERT INTO messages VALUES ('Contact A', 1, 'Contact A', 'Old message', '10:00', NULL, 'in', 0, 1);
+      INSERT INTO drafts VALUES ('old-draft', 1, 'Contact A', 'Old draft', 0, '', 'pending');
+      INSERT INTO audit VALUES (1, 'Contact A', 'mode_change', '{}');
+    `);
+  } finally {
+    legacy.close();
+  }
+  const { store } = setup(path);
+  expect(store.chat(chatA)).toEqual({ id: chatA, name: 'Contact A', platform: 'line' });
+  expect(store.contact(chatA)).toMatchObject({ mode: 'suggest', profile: 'Keep it short' });
+  expect(store.contact('line:line:Contact A')).toMatchObject({ mode: 'auto' });
+  expect(store.thread(chatA)).toMatchObject([{ text: 'Old message' }]);
+  expect(store.drafts(chatA)).toMatchObject([{ id: 'old-draft', status: 'pending' }]);
+});
+
 it('loads on demand, revises, approves only the exact revision, and rejects without sending', async () => {
   const { hub, store, watcher, connector } = setup();
   const { request } = await apiFor(hub);
-  const chat = '/chats/Contact%20A';
+  const chat = '/chats/' + encodeURIComponent(chatA);
   expect(await request('/health')).toEqual({ status: 200, body: { ok: true } });
   await watcher.poll();
   arrive(connector, 'Contact A');
@@ -129,16 +246,19 @@ it('reads and sends for auto, drafts for suggest, and observes ignore and auto_d
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'test.sqlite');
   const { hub, watcher, store, connector, backend } = setup(path);
-  connector.chats.push(...['Contact C', 'Contact D'].map(name => ({
-    name, preview: 'Old message', time: '10:00', unread: 1,
-  })));
-  await watcher.poll();
-  hub.setContact('Contact A', { mode: 'auto', profile: 'Keep it casual' });
-  hub.setContact('Contact B', { mode: 'suggest' });
-  hub.setContact('Contact C', { mode: 'ignore' });
-  hub.setContact('Contact D', { auto_draft: false });
+  const contacts = ['Contact A', 'Contact B', 'Contact C', 'Contact D'];
+  for (const name of contacts) store.observe(notification(name, { body: 'Old message', deliveredAt: baseline - 60 }));
+  hub.setContact(chatA, { mode: 'auto', profile: 'Keep it casual' });
+  hub.setContact('line:Contact B', { mode: 'suggest' });
+  hub.setContact('line:Contact C', { mode: 'ignore' });
+  hub.setContact('line:Contact D', { auto_draft: false });
 
-  for (const chat of connector.chats) arrive(connector, chat.name);
+  for (const name of contacts) arrive(connector, name);
+  const old = new Date((baseline - 60) * 1000);
+  connector.threads.get('Contact A')!.unshift({
+    sender: 'Contact A', direction: 'in', read: true, text: 'Old message', date: null,
+    time: old.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }),
+  });
   await watcher.poll();
 
   expect(connector.reads).toEqual(['Contact A']);
@@ -147,17 +267,18 @@ it('reads and sends for auto, drafts for suggest, and observes ignore and auto_d
   expect(backend.mock.calls[0][0]).toMatchObject({
     profile: 'Keep it casual',
     recent: [
+      { direction: 'in', text: 'Old message' },
       { direction: 'out', text: 'Want to walk?' },
       { direction: 'in', text: 'Meet at the park?' },
     ],
   });
-  expect(store.drafts('Contact A')[0].status).toBe('sent');
-  const suggested = store.drafts('Contact B')[0];
+  expect(store.drafts(chatA)[0].status).toBe('sent');
+  const suggested = store.drafts('line:Contact B')[0];
   expect(suggested.status).toBe('pending');
   await expect(hub.approve(suggested.id, suggested.revision, 'review')).rejects.toMatchObject({ status: 403 });
-  await expect(hub.sendMessage('Contact B', 'A direct send', 'mcp-approver')).rejects.toMatchObject({ status: 403 });
-  expect(store.drafts('Contact C')).toEqual([]);
-  expect(store.drafts('Contact D')).toEqual([]);
+  await expect(hub.sendMessage('line:Contact B', 'A direct send', 'mcp-approver')).rejects.toMatchObject({ status: 403 });
+  expect(store.drafts('line:Contact C')).toEqual([]);
+  expect(store.drafts('line:Contact D')).toEqual([]);
   expect(connector.sends).toHaveLength(1);
   const audit = new DatabaseSync(path, { readOnly: true });
   try {
@@ -173,17 +294,19 @@ it('reads and sends for auto, drafts for suggest, and observes ignore and auto_d
 });
 
 it('passes only recent turns, the contact profile and the last five older reply pairs', async () => {
-  const { hub, watcher, connector, backend } = setup();
-  await watcher.poll();
-  hub.setContact('Contact A', { profile: 'Short replies' });
+  const { hub, store, connector, backend } = setup();
+  const delivered = new Date(delivery * 1000);
+  const time = delivered.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  store.observe(notification('Contact A', { body: 'Turn 22' }));
+  hub.setContact(chatA, { profile: 'Short replies' });
   const turns: Message[] = Array.from({ length: 24 }, (_, i) => ({
     sender: i % 2 === 0 ? 'Contact A' : 'self',
     direction: i % 2 === 0 ? 'in' : 'out',
-    text: `Turn ${i}`, time: '10:10', date: null, read: true,
+    text: `Turn ${i}`, time, date: null, read: true,
   }));
   connector.threads.set('Contact A', turns);
-  await hub.loadThread('Contact A');
-  await hub.createDraft('Contact A');
+  await hub.loadThread(chatA);
+  await hub.createDraft(chatA);
   expect(backend).toHaveBeenCalledExactlyOnceWith({
     profile: 'Short replies',
     recent: turns.slice(14).map(({ direction, text }) => ({ direction, text })),
@@ -192,8 +315,8 @@ it('passes only recent turns, the contact profile and the last five older reply 
 });
 
 it('queues confirm sends from MCP and requires an explicitly configured MCP approver', async () => {
-  const { hub, watcher, connector } = setup();
-  await watcher.poll();
+  const { hub, store, connector, backend } = setup();
+  store.observe(notification('Contact A'));
   const { port, request } = await apiFor(hub, ['reviewer']);
   const home = await mkdtemp(join(tmpdir(), 'tachiko-mcp-test-'));
   cleanup.push(() => rm(home, { recursive: true, force: true }));
@@ -209,10 +332,10 @@ it('queues confirm sends from MCP and requires an explicitly configured MCP appr
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name)).toEqual([
       'list_chats', 'read_messages', 'search_messages', 'get_contact_profile', 'set_contact_profile',
-      'create_draft', 'list_drafts', 'approve_draft', 'send_message',
+      'create_draft', 'list_drafts', 'regenerate_draft', 'approve_draft', 'send_message',
     ]);
     const send = await client.callTool({
-      name: 'send_message', arguments: { chat: 'Contact A', text: 'MCP test reply' },
+      name: 'send_message', arguments: { chat: chatA, text: 'MCP test reply' },
     });
     expect(send.isError).toBeFalsy();
     const [item] = send.content as { text: string }[];
@@ -227,9 +350,18 @@ it('queues confirm sends from MCP and requires an explicitly configured MCP appr
     expect(approved.body).toMatchObject({ status: 'sent', revision: 1 });
     expect(connector.sends).toEqual([{ chat: 'Contact A', text: 'MCP test reply' }]);
 
-    hub.setContact('Contact A', { mode: 'suggest' });
+    backend.mockRejectedValueOnce(new Error('Model unavailable'));
+    const failed = await hub.createDraft(chatA);
+    const retried = await client.callTool({
+      name: 'regenerate_draft', arguments: { id: failed!.id, revision: 1 },
+    });
+    expect(retried.isError).toBeFalsy();
+    const [retriedItem] = retried.content as { text: string }[];
+    expect(JSON.parse(retriedItem.text)).toMatchObject({ ...reply, id: failed!.id, status: 'pending', revision: 2 });
+
+    hub.setContact(chatA, { mode: 'suggest' });
     const refused = await client.callTool({
-      name: 'send_message', arguments: { chat: 'Contact A', text: 'Forbidden reply' },
+      name: 'send_message', arguments: { chat: chatA, text: 'Forbidden reply' },
     });
     expect(refused.isError).toBe(true);
     expect(connector.sends).toHaveLength(1);
@@ -238,15 +370,17 @@ it('queues confirm sends from MCP and requires an explicitly configured MCP appr
   }
 }, 60_000);
 
-it('passes LINE message bodies only on stdin', async () => {
-  const run = vi.fn().mockResolvedValueOnce('{"chats":[]}').mockResolvedValueOnce('{"chat":"Contact A","messages":[]}')
+it('polls notifications and passes LINE message bodies only on stdin', async () => {
+  const record = notification('Contact A');
+  const run = vi.fn().mockResolvedValueOnce(JSON.stringify({ notifications: [record] }))
+    .mockResolvedValueOnce('{"chat":"Contact A","messages":[]}')
     .mockResolvedValueOnce('{"ok":true}');
   const connector = lineConnector('/axbridge', run);
-  await connector.listChats();
+  expect(await connector.notifications(record.deliveredAt)).toEqual([record]);
   await connector.readThread('Contact A', 6);
   await connector.send('Contact A', 'A test reply');
   expect(run.mock.calls).toEqual([
-    ['/axbridge', ['line', 'chats'], undefined],
+    ['/axbridge', ['notifications', '--since', String(record.deliveredAt)], undefined],
     ['/axbridge', ['line', 'read', '--chat', 'Contact A', '--limit', '6'], undefined],
     ['/axbridge', ['line', 'send', '--chat', 'Contact A'], 'A test reply'],
   ]);

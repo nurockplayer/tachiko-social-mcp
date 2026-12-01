@@ -1,9 +1,10 @@
-import type { Chat, Connector } from './connector.ts';
-import type { DraftBackend, DraftContext } from './drafter.ts';
-import type { Mode, Store } from './store.ts';
+import type { Connector, Notification } from './connector.ts';
+import type { DraftBackend, DraftContext, DraftResult } from './drafter.ts';
+import type { Mode, NotificationDraft, Store } from './store.ts';
 
 type Actor = 'review' | 'mcp' | 'mcp-approver' | 'automatic';
 type Revision = { id: string; revision: number };
+const discordSendError = 'Discord sending not supported yet';
 
 export class HubError extends Error {
   status: number;
@@ -30,6 +31,7 @@ export class Hub {
   private backend: DraftBackend;
   private ax = new Queue();
   private drafting = new Queue();
+  private draftingNotifications = new Set<number>();
 
   constructor(store: Store, connector: Connector, backend: DraftBackend) {
     this.store = store;
@@ -37,8 +39,14 @@ export class Hub {
     this.backend = backend;
   }
 
-  listChats() {
-    return this.ax.run(() => this.connector.listChats());
+  notifications(since: number) {
+    return this.connector.notifications(since);
+  }
+
+  private chat(id: string) {
+    const chat = this.store.chat(id);
+    if (!chat) throw new HubError(404, 'Chat not found');
+    return chat;
   }
 
   contact(chat: string) {
@@ -48,6 +56,9 @@ export class Hub {
   }
 
   setContact(chat: string, patch: { mode?: Mode; auto_draft?: boolean; profile?: string }) {
+    if (this.chat(chat).platform === 'discord' && (patch.mode === 'confirm' || patch.mode === 'auto')) {
+      throw new HubError(403, discordSendError);
+    }
     return this.store.setContact(chat, this.contact(chat), patch);
   }
 
@@ -57,18 +68,21 @@ export class Hub {
   }
 
   loadThread(chat: string) {
-    this.contact(chat);
+    const { name, platform } = this.chat(chat);
+    if (platform === 'discord') throw new HubError(403, 'Discord thread loading not supported yet');
     return this.ax.run(async () => {
-      this.store.loadThread(chat, await this.connector.readThread(chat));
+      this.store.loadThread(chat, await this.connector.readThread(name));
       return this.store.thread(chat);
     });
   }
 
-  private pending(id: string, revision: number) {
+  private pending(id: string, revision: number, allowFailed = false) {
     const draft = this.store.draft(id);
     if (!draft) throw new HubError(404, 'Draft not found');
     if (draft.revision !== revision) throw new HubError(409, 'Draft revision is stale');
-    if (draft.status !== 'pending') throw new HubError(409, 'Draft is no longer pending');
+    if (draft.status !== 'pending' && !(allowFailed && draft.status === 'failed')) {
+      throw new HubError(409, 'Draft is no longer pending');
+    }
     return draft;
   }
 
@@ -87,40 +101,71 @@ export class Hub {
     return { profile: this.contact(chat).profile, recent, examples };
   }
 
-  createDraft(chat: string, prior?: Revision) {
-    return this.generate(chat, prior, false);
+  createDraft(chat: string) {
+    return this.generate(chat);
   }
 
   regenerate(id: string, revision: number) {
-    return this.createDraft(this.pending(id, revision).chat, { id, revision });
+    return this.generate(this.pending(id, revision, true).chat, { id, revision });
   }
 
-  incoming(chat: string) {
-    return this.generate(chat, undefined, true);
+  observeNotification(record: Notification) {
+    this.store.observe(record, chat => this.context(chat));
   }
 
-  private generate(chat: string, prior: Revision | undefined, fromWatcher: boolean) {
+  async draftNotifications() {
+    const drafts = [];
+    for (const job of this.store.notificationDrafts()) {
+      if (this.draftingNotifications.has(job.recordId)) continue;
+      this.draftingNotifications.add(job.recordId);
+      drafts.push(this.generate(job.chat, undefined, job).finally(() => {
+        this.draftingNotifications.delete(job.recordId);
+      }));
+    }
+    await Promise.all(drafts);
+  }
+
+  private generate(chat: string, prior?: Revision, observed?: NotificationDraft) {
     return this.drafting.run(async () => {
       const contact = this.contact(chat);
-      if (fromWatcher && (!contact.auto_draft || contact.mode === 'ignore')) return;
+      if (observed && (!contact.auto_draft || contact.mode === 'ignore')) {
+        this.store.clearNotificationDraft(observed.recordId);
+        return;
+      }
       if (contact.mode === 'ignore') throw new HubError(403, 'Contact is ignored');
-      if (prior) this.pending(prior.id, prior.revision);
+      const currentRevision = () => prior && this.pending(prior.id, prior.revision, true);
+      currentRevision();
 
-      if (fromWatcher && contact.mode === 'auto') {
+      let context = observed?.context;
+      if (observed && contact.mode === 'auto') {
         await this.ax.run(async () => {
           const current = this.contact(chat);
           if (current.auto_draft && current.mode === 'auto') {
-            this.store.loadThread(chat, await this.connector.readThread(chat));
+            this.store.loadThread(chat, await this.connector.readThread(this.chat(chat).name));
+            context = this.context(chat);
           }
         });
       }
 
-      const result = await this.backend(this.context(chat));
+      const input = context ? { ...context, profile: this.contact(chat).profile } : this.context(chat);
+      let result: DraftResult;
+      try {
+        result = await this.backend(input);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'Draft backend failed';
+        return this.store.saveDraft(
+          chat, { text: '', needs_review: true, reason }, currentRevision(), 'failed', observed?.recordId,
+        );
+      }
       const current = this.contact(chat);
-      if (fromWatcher && (!current.auto_draft || current.mode === 'ignore')) return;
+      if (observed && (!current.auto_draft || current.mode === 'ignore')) {
+        this.store.clearNotificationDraft(observed.recordId);
+        return;
+      }
       if (current.mode === 'ignore') throw new HubError(403, 'Contact is ignored');
-      const draft = this.store.saveDraft(chat, result, prior && this.pending(prior.id, prior.revision));
-      if (contact.mode === 'auto' && current.mode === 'auto') {
+      const previous = currentRevision();
+      const draft = this.store.saveDraft(chat, result, previous, 'pending', observed?.recordId);
+      if (previous?.status !== 'failed' && contact.mode === 'auto' && current.mode === 'auto') {
         return this.approve(draft.id, draft.revision, 'automatic');
       }
       return draft;
@@ -137,6 +182,7 @@ export class Hub {
   }
 
   async sendMessage(chat: string, text: string, actor: 'mcp' | 'mcp-approver') {
+    if (this.chat(chat).platform === 'discord') throw new HubError(403, discordSendError);
     const { mode } = this.contact(chat);
     if (mode === 'ignore' || mode === 'suggest') throw new HubError(403, 'Contact mode forbids sending');
     const draft = this.store.saveDraft(chat, { text, needs_review: false, reason: '' });
@@ -146,6 +192,8 @@ export class Hub {
   approve(id: string, revision: number, actor: Actor) {
     return this.ax.run(async () => {
       const draft = this.pending(id, revision);
+      const { platform, name } = this.chat(draft.chat);
+      if (platform === 'discord') throw new HubError(403, discordSendError);
       const { mode } = this.contact(draft.chat);
       if (actor === 'automatic' && mode !== 'auto') return draft;
       if (mode === 'ignore' || mode === 'suggest') throw new HubError(403, 'Contact mode forbids sending');
@@ -154,7 +202,7 @@ export class Hub {
       // Claim the exact revision before handing any text to LINE.
       const attempt = this.store.claimSend(draft, actor);
       try {
-        await this.connector.send(draft.chat, draft.text);
+        await this.connector.send(name, draft.text);
       } catch {
         throw new HubError(502, 'Send outcome is uncertain. Check LINE before sending again.');
       }
@@ -164,7 +212,6 @@ export class Hub {
 }
 
 export class Watcher {
-  private previous?: Map<string, Chat>;
   private capturing = false;
   private hub: Hub;
 
@@ -175,22 +222,14 @@ export class Watcher {
   async poll() {
     if (this.capturing) return;
     this.capturing = true;
-    const changed = new Set<string>();
     try {
-      const chats = await this.hub.listChats();
-      if (this.previous) {
-        for (const chat of chats) {
-          const prior = this.previous.get(chat.name);
-          if (chat.unread > 0 && (
-            !prior || prior.preview !== chat.preview || prior.time !== chat.time || chat.unread > prior.unread
-          )) changed.add(chat.name);
-        }
+      const since = this.hub.store.notificationSince();
+      for (const record of await this.hub.notifications(since)) {
+        this.hub.observeNotification(record);
       }
-      this.hub.store.observe(chats, changed);
-      this.previous = new Map(chats.map(chat => [chat.name, chat]));
     } finally {
       this.capturing = false;
+      await this.hub.draftNotifications();
     }
-    await Promise.all([...changed].map(chat => this.hub.incoming(chat)));
   }
 }
