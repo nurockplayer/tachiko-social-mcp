@@ -432,16 +432,10 @@ struct Line {
             // LINE exposes a Shift+Return line break as U+2028 in the composer.
             actual == expected || (actual == 0x2028 && expected == 0x000A)
         }
+        // On mismatch leave the composer untouched: it may also hold text the user typed meanwhile,
+        // so clearing it could destroy their draft. Nothing is sent; the caller reports the error.
         guard matches else {
-            if !actual.isEmpty {
-                try postKey(0, flags: .maskCommand) // A
-                try requireComposerFocus(composer, in: target)
-                try postKey(51) // Delete
-                allowUIUpdate()
-                guard (composer.attribute("AXValue") as String?) == ""
-                else { throw BridgeError("LINE did not clear the mismatched text") }
-            }
-            throw BridgeError("LINE composer did not accept the full message")
+            throw BridgeError("LINE composer did not accept the full message; unsent text was left in the composer")
         }
         if let button {
             try button.perform("AXPress", "Send LINE message")
