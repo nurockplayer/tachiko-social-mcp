@@ -348,6 +348,74 @@ struct Line {
         target.descendants(stopAtLists: true).first { $0.role == "AXTextArea" }
     }
 
+    private func requireComposerFocus(_ composer: AXUIElement, in target: AXUIElement) throws {
+        guard process.isActive,
+              let window: AXUIElement = app.attribute("AXFocusedWindow"), CFEqual(window, target),
+              let focused: AXUIElement = app.attribute("AXFocusedUIElement"), CFEqual(focused, composer)
+        else { throw BridgeError("LINE did not focus the requested composer") }
+    }
+
+    private func postKey(_ key: CGKeyCode, flags: CGEventFlags = [], tap: CGEventTapLocation? = nil) throws {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
+        else { throw BridgeError("Could not create LINE keyboard event") }
+        for event in [down, up] {
+            event.flags = flags
+            if let tap {
+                event.post(tap: tap)
+            } else {
+                event.postToPid(process.processIdentifier)
+            }
+        }
+    }
+
+    private func withPastedText(
+        _ text: String, in composer: AXUIElement, window: AXUIElement,
+        then action: (CGEventTapLocation?) throws -> Void
+    ) throws {
+        if (composer.attribute("AXFocused") as Bool?) != true {
+            try composer.set("AXFocused", kCFBooleanTrue, "Focus LINE composer")
+            allowUIUpdate()
+        }
+        try requireComposerFocus(composer, in: window)
+        guard let draft: String = composer.attribute("AXValue")
+        else { throw BridgeError("LINE composer is unavailable") }
+        guard draft.isEmpty else { throw BridgeError("LINE composer already contains a draft") }
+
+        let clipboard = NSPasteboard.general
+        let saved = try (clipboard.pasteboardItems ?? []).map { item in
+            let copy = NSPasteboardItem()
+            for type in item.types {
+                guard let data = item.data(forType: type), copy.setData(data, forType: type)
+                else { throw BridgeError("Could not save every LINE pasteboard type") }
+            }
+            return copy
+        }
+        clipboard.clearContents()
+        let result = Result {
+            guard clipboard.setString(text, forType: .string)
+            else { throw BridgeError("Could not prepare LINE pasteboard text") }
+            try requireComposerFocus(composer, in: window)
+            try postKey(9, flags: .maskCommand) // V
+            allowUIUpdate(0.7)
+            var tap: CGEventTapLocation?
+            if (composer.attribute("AXValue") as String?) == "" {
+                try requireComposerFocus(composer, in: window)
+                tap = .cgSessionEventTap
+                try postKey(9, flags: .maskCommand, tap: tap)
+                allowUIUpdate(0.7)
+            }
+            try requireComposerFocus(composer, in: window)
+            guard (composer.attribute("AXValue") as String?) == text
+            else { throw BridgeError("LINE composer did not accept the full message") }
+            try action(tap)
+        }
+        clipboard.clearContents()
+        guard saved.isEmpty || clipboard.writeObjects(saved)
+        else { throw BridgeError("Could not restore the LINE pasteboard") }
+        try result.get()
+    }
+
     func send(_ name: String, text: String) throws {
         let previous = NSWorkspace.shared.frontmostApplication
         defer { restoreFocus(previous) }
@@ -358,29 +426,23 @@ struct Line {
         let target = try chatWindow(name, verifyRecipient: true)
         try target.perform("AXRaise", "Raise requested LINE chat")
         allowUIUpdate()
-        guard let composer = composer(in: target), let draft: String = composer.attribute("AXValue")
+        guard let composer = composer(in: target)
         else { throw BridgeError("LINE composer is unavailable") }
-        guard draft.isEmpty else { throw BridgeError("LINE composer already contains a draft") }
-        try composer.set("AXValue", text as CFString, "Fill LINE composer")
-        guard composer.value == text else { throw BridgeError("LINE composer did not accept the full message") }
-
-        if let button = target.descendants(stopAtLists: true).first(where: {
-            $0.role == "AXButton" && $0.title == "Send"
-        }) {
-            try button.perform("AXPress", "Send LINE message")
-        } else {
-            try composer.set("AXFocused", kCFBooleanTrue, "Focus LINE composer")
-            guard process.isActive, let focused: AXUIElement = app.attribute("AXFocusedUIElement"),
-                  CFEqual(focused, composer), composer.value == text
-            else { throw BridgeError("LINE did not focus the requested composer") }
-            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false)
-            else { throw BridgeError("Could not create LINE send key event") }
-            down.postToPid(process.processIdentifier)
-            up.postToPid(process.processIdentifier)
+        try withPastedText(text, in: composer, window: target) { tap in
+            let button = target.descendants(stopAtLists: true).first {
+                $0.role == "AXButton" && $0.title == "Send"
+            }
+            try requireComposerFocus(composer, in: target)
+            guard (composer.attribute("AXValue") as String?) == text
+            else { throw BridgeError("LINE composer did not accept the full message") }
+            if let button {
+                try button.perform("AXPress", "Send LINE message")
+            } else {
+                try postKey(36, tap: tap) // Return
+            }
+            allowUIUpdate()
+            guard (composer.attribute("AXValue") as String?) == ""
+            else { throw BridgeError("LINE did not clear the composer after send") }
         }
-        allowUIUpdate()
-        guard let remaining: String = composer.attribute("AXValue"), remaining.isEmpty
-        else { throw BridgeError("LINE did not clear the composer after send") }
     }
 }
