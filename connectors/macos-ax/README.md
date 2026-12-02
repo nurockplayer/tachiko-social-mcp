@@ -1,7 +1,7 @@
 # axbridge
 
-`axbridge` drives the official LINE and Discord desktop apps through macOS
-Accessibility. Run the apps signed in and grant Accessibility permission to
+`axbridge` drives LINE, Discord, and Instagram in Brave through macOS
+Accessibility. Run the clients signed in and grant Accessibility permission to
 the process launching the CLI. Build and test with Swift 6 or newer. LINE
 parsing uses the English AX labels.
 
@@ -17,6 +17,8 @@ AXBRIDGE=connectors/macos-ax/.build/release/axbridge
 | `axbridge line read --chat <name> [--limit N]` | `chat` and loaded `messages` oldest first, with `sender`, `text`, `time`, `date`, `direction`, `read` |
 | `axbridge line send --chat <name>` | Reads UTF-8 text from stdin and returns `{"ok":true}` |
 | `axbridge discord read` | `channelId` and loaded `messages` with `id`, `sender`, `text`, `time` |
+| `axbridge instagram threads` | `threads` with `name`, `preview`, `time`, and `unread` (1 if marked unread, otherwise 0) |
+| `axbridge instagram read` | `thread` (the URL's thread ID) and loaded `messages` with `sender`, `text`, optional `time`, and `direction` (`in` or `out`) |
 | `axbridge notifications [--since <unix seconds>] [--app line\|discord]` | `notifications` with `platform`, `title`, `subtitle`, `body`, `threadId`, `messageId`, `deliveredAt`, and `recordId` |
 
 Failures exit nonzero with a JSON `error` on stderr. LINE list and read commands
@@ -59,6 +61,29 @@ None had a subtitle, thread ID, or a body that began with a sender-style
 `name: ` prefix. The AX chat list and search exposed no comparable rows
 for those titles during the check. Exact 1:1 title matching and group
 title and sender formatting remain unconfirmed.
+
+## Instagram DMs in Brave
+
+Keep the official Instagram DM view in the active tab of a signed-in Brave
+window. The CLI uses Automation permission to read Brave's active tab URLs and
+Accessibility permission to read the matching web area. The parsers use English
+accessibility labels. `threads` reads the loaded inbox list. `read` requires an
+already open DM and returns the loaded rows, with `Me` for outgoing messages and
+`Unknown` when an incoming sender has no label. Both commands leave browser
+focus, tabs and navigation alone. Sending is still todo.
+
+Use these checks to see counts and field presence. Run the second check when a
+DM is already open.
+
+```sh
+set -o pipefail
+"$AXBRIDGE" instagram threads | jq '{count: (.threads | length),
+  fields: (.threads | length > 0 and all(has("name") and has("preview") and has("time") and has("unread")))}'
+"$AXBRIDGE" instagram read | jq '{threadPresent: (.thread | length > 0),
+  count: (.messages | length),
+  fields: (.messages | length > 0 and all(has("sender") and has("text") and has("direction"))),
+  withTime: ([.messages[] | select(has("time"))] | length)}'
+```
 
 ## Manual live checks
 

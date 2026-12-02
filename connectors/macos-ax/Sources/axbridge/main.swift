@@ -1,6 +1,7 @@
 import Foundation
 
 private struct Chats: Encodable { let chats: [LineChat] }
+private struct InstagramThreads: Encodable { let threads: [InstagramInboxThread] }
 private struct Notifications: Encodable { let notifications: [DeliveredNotification] }
 private struct Messages: Encodable {
     let chat: String
@@ -9,6 +10,7 @@ private struct Messages: Encodable {
 
 private let usage = """
 Usage: axbridge line chats | line read --chat <name> [--limit N] | line send --chat <name> | discord read
+       axbridge instagram threads | instagram read
        axbridge notifications [--since <unix seconds>] [--app line|discord]
 """
 
@@ -46,6 +48,10 @@ private func run(_ args: [String]) async throws {
         try await writeJSON(Chats(chats: Line().chats()))
     case ["discord", "read"]:
         try writeJSON(readDiscord())
+    case ["instagram", "threads"]:
+        try writeJSON(InstagramThreads(threads: instagramThreads()))
+    case ["instagram", "read"]:
+        try writeJSON(readInstagram())
     default:
         guard args.count >= 4, args[0] == "line", args[2] == "--chat", !args[3].isEmpty
         else { throw BridgeError(usage) }
