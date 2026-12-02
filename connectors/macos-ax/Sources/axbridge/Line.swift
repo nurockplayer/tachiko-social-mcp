@@ -466,7 +466,11 @@ private struct InputSourceSelection {
     let original: TISInputSource?
 
     func restore() {
-        if let original { TISSelectInputSource(original) }
+        guard let original else { return }
+        if TISSelectInputSource(original) != noErr {
+            FileHandle.standardError.write(
+                Data("warning: could not restore the previous keyboard input source\n".utf8))
+        }
     }
 }
 
