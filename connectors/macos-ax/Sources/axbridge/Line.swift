@@ -383,6 +383,7 @@ struct Line {
         guard draft.isEmpty else { throw BridgeError("LINE composer already contains a draft") }
 
         let clipboard = NSPasteboard.general
+        let savedChangeCount = clipboard.changeCount
         let saved = try (clipboard.pasteboardItems ?? []).map { item in
             let copy = NSPasteboardItem()
             for type in item.types {
@@ -391,7 +392,9 @@ struct Line {
             }
             return copy
         }
-        clipboard.clearContents()
+        guard clipboard.changeCount == savedChangeCount
+        else { throw BridgeError("Pasteboard changed while saving its contents") }
+        let pasteChangeCount = clipboard.clearContents()
         let result = Result {
             guard clipboard.setString(text, forType: .string)
             else { throw BridgeError("Could not prepare LINE pasteboard text") }
@@ -410,9 +413,11 @@ struct Line {
             else { throw BridgeError("LINE composer did not accept the full message") }
             try action(tap)
         }
-        clipboard.clearContents()
-        guard saved.isEmpty || clipboard.writeObjects(saved)
-        else { throw BridgeError("Could not restore the LINE pasteboard") }
+        if clipboard.changeCount == pasteChangeCount {
+            clipboard.clearContents()
+            guard saved.isEmpty || clipboard.writeObjects(saved)
+            else { throw BridgeError("Could not restore the LINE pasteboard") }
+        }
         try result.get()
     }
 
