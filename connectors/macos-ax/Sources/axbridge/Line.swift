@@ -355,73 +355,40 @@ struct Line {
         else { throw BridgeError("LINE did not focus the requested composer") }
     }
 
-    private func postKey(_ key: CGKeyCode, flags: CGEventFlags = [], tap: CGEventTapLocation? = nil) throws {
+    private func postKey(_ key: CGKeyCode, flags: CGEventFlags = [], unicode: [UInt16] = []) throws {
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
         else { throw BridgeError("Could not create LINE keyboard event") }
         for event in [down, up] {
             event.flags = flags
-            if let tap {
-                event.post(tap: tap)
-            } else {
-                event.postToPid(process.processIdentifier)
+            if !unicode.isEmpty {
+                event.keyboardSetUnicodeString(stringLength: unicode.count, unicodeString: unicode)
             }
+            event.postToPid(process.processIdentifier)
         }
     }
 
-    private func withPastedText(
-        _ text: String, in composer: AXUIElement, window: AXUIElement,
-        then action: (CGEventTapLocation?) throws -> Void
-    ) throws {
-        if (composer.attribute("AXFocused") as Bool?) != true {
-            try composer.set("AXFocused", kCFBooleanTrue, "Focus LINE composer")
-            allowUIUpdate()
-        }
-        try requireComposerFocus(composer, in: window)
-        guard let draft: String = composer.attribute("AXValue")
-        else { throw BridgeError("LINE composer is unavailable") }
-        guard draft.isEmpty else { throw BridgeError("LINE composer already contains a draft") }
-
-        let clipboard = NSPasteboard.general
-        let savedChangeCount = clipboard.changeCount
-        let saved = try (clipboard.pasteboardItems ?? []).map { item in
-            let copy = NSPasteboardItem()
-            for type in item.types {
-                guard let data = item.data(forType: type), copy.setData(data, forType: type)
-                else { throw BridgeError("Could not save every LINE pasteboard type") }
+    private func unicodeChunks(_ line: String) throws -> [[UInt16]] {
+        var chunks: [[UInt16]] = []
+        var chunk: [UInt16] = []
+        for character in line {
+            let units = String(character).utf16
+            guard units.count <= 20
+            else { throw BridgeError("A LINE message character exceeds 20 UTF-16 units") }
+            if chunk.count + units.count > 20 {
+                chunks.append(chunk)
+                chunk = []
             }
-            return copy
+            chunk.append(contentsOf: units)
         }
-        guard clipboard.changeCount == savedChangeCount
-        else { throw BridgeError("Pasteboard changed while saving its contents") }
-        let pasteChangeCount = clipboard.clearContents()
-        let result = Result {
-            guard clipboard.setString(text, forType: .string)
-            else { throw BridgeError("Could not prepare LINE pasteboard text") }
-            try requireComposerFocus(composer, in: window)
-            try postKey(9, flags: .maskCommand) // V
-            allowUIUpdate(0.7)
-            var tap: CGEventTapLocation?
-            if (composer.attribute("AXValue") as String?) == "" {
-                try requireComposerFocus(composer, in: window)
-                tap = .cgSessionEventTap
-                try postKey(9, flags: .maskCommand, tap: tap)
-                allowUIUpdate(0.7)
-            }
-            try requireComposerFocus(composer, in: window)
-            guard (composer.attribute("AXValue") as String?) == text
-            else { throw BridgeError("LINE composer did not accept the full message") }
-            try action(tap)
-        }
-        if clipboard.changeCount == pasteChangeCount {
-            clipboard.clearContents()
-            guard saved.isEmpty || clipboard.writeObjects(saved)
-            else { throw BridgeError("Could not restore the LINE pasteboard") }
-        }
-        try result.get()
+        if !chunk.isEmpty { chunks.append(chunk) }
+        return chunks
     }
 
     func send(_ name: String, text: String) throws {
+        let expected = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = try expected.components(separatedBy: "\n").map(unicodeChunks)
         let previous = NSWorkspace.shared.frontmostApplication
         defer { restoreFocus(previous) }
         process.activate()
@@ -433,21 +400,56 @@ struct Line {
         allowUIUpdate()
         guard let composer = composer(in: target)
         else { throw BridgeError("LINE composer is unavailable") }
-        try withPastedText(text, in: composer, window: target) { tap in
-            let button = target.descendants(stopAtLists: true).first {
-                $0.role == "AXButton" && $0.title == "Send"
-            }
-            try requireComposerFocus(composer, in: target)
-            guard (composer.attribute("AXValue") as String?) == text
-            else { throw BridgeError("LINE composer did not accept the full message") }
-            if let button {
-                try button.perform("AXPress", "Send LINE message")
-            } else {
-                try postKey(36, tap: tap) // Return
-            }
+        if (composer.attribute("AXFocused") as Bool?) != true {
+            try composer.set("AXFocused", kCFBooleanTrue, "Focus LINE composer")
             allowUIUpdate()
-            guard (composer.attribute("AXValue") as String?) == ""
-            else { throw BridgeError("LINE did not clear the composer after send") }
         }
+        try requireComposerFocus(composer, in: target)
+        guard let draft: String = composer.attribute("AXValue")
+        else { throw BridgeError("LINE composer is unavailable") }
+        guard draft.isEmpty else { throw BridgeError("LINE composer already contains a draft") }
+
+        for (index, chunks) in lines.enumerated() {
+            if index > 0 {
+                try requireComposerFocus(composer, in: target)
+                try postKey(36, flags: .maskShift) // Shift+Return
+            }
+            for chunk in chunks {
+                try requireComposerFocus(composer, in: target)
+                try postKey(0, unicode: chunk)
+            }
+        }
+        allowUIUpdate(0.7)
+        let button = target.descendants(stopAtLists: true).first {
+            $0.role == "AXButton" && $0.title == "Send"
+        }
+        try requireComposerFocus(composer, in: target)
+        guard let actual: String = composer.attribute("AXValue")
+        else { throw BridgeError("LINE composer is unavailable after typing") }
+        let normalized = actual.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let matches = normalized.utf16.elementsEqual(expected.utf16) { actual, expected in
+            // LINE exposes a Shift+Return line break as U+2028 in the composer.
+            actual == expected || (actual == 0x2028 && expected == 0x000A)
+        }
+        guard matches else {
+            if !actual.isEmpty {
+                try postKey(0, flags: .maskCommand) // A
+                try requireComposerFocus(composer, in: target)
+                try postKey(51) // Delete
+                allowUIUpdate()
+                guard (composer.attribute("AXValue") as String?) == ""
+                else { throw BridgeError("LINE did not clear the mismatched text") }
+            }
+            throw BridgeError("LINE composer did not accept the full message")
+        }
+        if let button {
+            try button.perform("AXPress", "Send LINE message")
+        } else {
+            try postKey(36) // Return
+        }
+        allowUIUpdate()
+        guard (composer.attribute("AXValue") as String?) == ""
+        else { throw BridgeError("LINE did not clear the composer after send") }
     }
 }
