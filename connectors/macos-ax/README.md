@@ -42,6 +42,10 @@ LINE send activates LINE, raises the requested chat, and restores the
 previously frontmost app after sending. It verifies that search returns one
 exact match and focuses that chat, even when a same-named window is already
 open. It refuses to send if the recipient is ambiguous or the composer has a draft.
+It types through the ASCII-capable keyboard layout so an active input method
+(Zhuyin, Japanese, ...) cannot alter the text, and selects the user's input source
+again afterwards. If the composer text does not match exactly, it leaves the
+composer as is and sends nothing.
 
 `notifications` reads the local Notification Center database in read-only
 mode. It leaves app focus and chat read state alone. It returns delivered
