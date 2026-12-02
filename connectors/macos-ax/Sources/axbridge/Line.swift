@@ -104,9 +104,10 @@ struct Line {
         return chats
     }
 
-    private func verifiedSearchHits(_ name: String, field: AXUIElement, pane: AXUIElement) throws -> [AXUIElement] {
+    private func verifiedSearchHits(_ name: String, field: AXUIElement) throws -> [AXUIElement] {
         for attempt in 0..<3 {
             allowUIUpdate(attempt == 0 ? 0.7 : 0.35)
+            guard let pane: AXUIElement = field.attribute("AXParent") else { continue }
             let children = pane.children.map { ($0, $0.role) }
             let lists = children.filter { $0.1 == "AXList" }
             // The group appears when LINE replaces the normal chat list with search results.
@@ -115,9 +116,11 @@ struct Line {
                   let rows: [AXUIElement] = list.attribute("AXRows") else { continue }
 
             let buttons = rows.compactMap { row -> (AXUIElement, String)? in
+                // Reading AXTitle resolves Qt's placeholder cell to the actual result button.
                 guard row.role == "AXRow", let children: [AXUIElement] = row.attribute("AXChildren"),
-                      children.count == 1, let button = children.first, button.role == "AXButton",
-                      let title: String = button.attribute("AXTitle"), !title.isEmpty else { return nil }
+                      children.count == 1, let button = children.first,
+                      let title: String = button.attribute("AXTitle"), !title.isEmpty,
+                      button.role == "AXButton" else { return nil }
                 return (button, title)
             }
             guard buttons.count == rows.count else { continue }
@@ -163,7 +166,7 @@ struct Line {
             try search.set("AXValue", name as CFString, "Search LINE chats")
             let hits: [AXUIElement]
             if verifyRecipient {
-                hits = try verifiedSearchHits(name, field: search, pane: scope)
+                hits = try verifiedSearchHits(name, field: search)
             } else {
                 allowUIUpdate()
                 hits = scope.descendants().filter { $0.role == "AXButton" && $0.title == name }
@@ -238,8 +241,9 @@ struct Line {
     }
 
     private func messageValue(_ row: AXUIElement) -> String? {
-        guard row.role == "AXRow", let label = row.children.first, label.role == "AXStaticText" else { return nil }
-        return label.attribute("AXValue")
+        guard row.role == "AXRow", let label = row.children.first,
+              let value: String = label.attribute("AXValue"), label.role == "AXStaticText" else { return nil }
+        return value
     }
 
     private func messageScrollbar(_ list: AXUIElement?, in target: AXUIElement) -> AXUIElement? {
