@@ -104,6 +104,30 @@ struct Line {
         return chats
     }
 
+    private func verifiedSearchHits(_ name: String, field: AXUIElement, pane: AXUIElement) throws -> [AXUIElement] {
+        for attempt in 0..<3 {
+            allowUIUpdate(attempt == 0 ? 0.7 : 0.35)
+            let children = pane.children.map { ($0, $0.role) }
+            let lists = children.filter { $0.1 == "AXList" }
+            // The group appears when LINE replaces the normal chat list with search results.
+            guard field.value == name, children.contains(where: { $0.1 == "AXGroup" }),
+                  children.allSatisfy({ !$0.1.isEmpty }), lists.count == 1, let list = lists.first?.0,
+                  let rows: [AXUIElement] = list.attribute("AXRows") else { continue }
+
+            let buttons = rows.compactMap { row -> (AXUIElement, String)? in
+                guard row.role == "AXRow", let children: [AXUIElement] = row.attribute("AXChildren"),
+                      children.count == 1, let button = children.first, button.role == "AXButton",
+                      let title: String = button.attribute("AXTitle"), !title.isEmpty else { return nil }
+                return (button, title)
+            }
+            guard buttons.count == rows.count else { continue }
+
+            // Count all possible matches when AXTitle appends a preview. The window confirms the exact name.
+            return buttons.filter { $0.1 == name || $0.1.hasPrefix(name + ", ") }.map { $0.0 }
+        }
+        throw BridgeError("Cannot verify all LINE search results")
+    }
+
     private func chatWindow(_ name: String, verifyRecipient: Bool = false) throws -> AXUIElement {
         let open = app.windows.filter { $0.title == name }
         if !verifyRecipient, let existing = open.first { return existing }
@@ -129,14 +153,21 @@ struct Line {
             scope = main
         }
         let previous = search.value
-        try search.set("AXValue", name as CFString, "Search LINE chats")
         let result: Result<AXUIElement, Error> = Result {
-            allowUIUpdate()
-            let nodes = Array(scope.descendants())
-            if verifyRecipient, nodes.contains(where: { $0.role.isEmpty }) {
-                throw BridgeError("Cannot verify all LINE search results")
+            if verifyRecipient, !previous.isEmpty, previous != name {
+                try search.set("AXValue", "" as CFString, "Clear previous LINE search")
+                allowUIUpdate(0.7)
+                guard !scope.children.contains(where: { $0.role == "AXGroup" })
+                else { throw BridgeError("LINE did not clear previous search results") }
             }
-            let hits = nodes.filter { $0.role == "AXButton" && $0.title == name }
+            try search.set("AXValue", name as CFString, "Search LINE chats")
+            let hits: [AXUIElement]
+            if verifyRecipient {
+                hits = try verifiedSearchHits(name, field: search, pane: scope)
+            } else {
+                allowUIUpdate()
+                hits = scope.descendants().filter { $0.role == "AXButton" && $0.title == name }
+            }
             if hits.count > 1 { throw BridgeError("LINE search returned multiple chats with that name") }
             guard let hit = hits.first
             else { throw BridgeError("LINE search returned no exact chat match") }
