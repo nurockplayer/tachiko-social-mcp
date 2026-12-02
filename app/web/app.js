@@ -253,7 +253,7 @@ function draftCard(draft, { id, name, mode, platform }) {
     }
     lock(false);
   };
-  const copyOnly = platform === 'discord' || mode === 'suggest';
+  const copyOnly = platform !== 'line' || mode === 'suggest';
   const send = h('button', {
     class: 'primary',
     onclick: guard(async () => {
@@ -307,10 +307,13 @@ async function loadSettings({ id, name, platform }) {
   const slot = $('settings');
   const contact = await api(chatPath(id, 'contact')).catch(() => null);
   if (!contact || id !== state.current) return;
-  const modes = Object.keys(MODE_LABEL).filter(mode => platform === 'line' || mode === 'ignore' || mode === 'suggest');
+  const modes = Object.keys(MODE_LABEL).filter(mode => platform === 'line' || mode === 'ignore' ||
+    mode === 'suggest' || (platform === 'instagram' && mode === 'confirm'));
   const mode = h('select', {}, ...modes.map(v => h('option', { value: v, selected: v === contact.mode }, MODE_LABEL[v])));
-  const explainer = h('p', { class: 'hint' }, MODES[contact.mode]);
-  mode.onchange = () => { explainer.textContent = MODES[mode.value]; };
+  const modeDescription = value => platform === 'instagram' && value === 'confirm'
+    ? '可確認並複製草稿，再到 Instagram 手動傳送。' : MODES[value];
+  const explainer = h('p', { class: 'hint' }, modeDescription(contact.mode));
+  mode.onchange = () => { explainer.textContent = modeDescription(mode.value); };
   const auto = h('input', { type: 'checkbox', checked: contact.auto_draft });
   const profile = h('textarea', { rows: 4, value: contact.profile, lang: 'zh-Hant', placeholder: '關係、語言、語氣備註，例如：同事；用日文；語氣禮貌簡短。' });
   const area = h('div', {});

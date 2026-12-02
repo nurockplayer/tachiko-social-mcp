@@ -10,7 +10,7 @@ One local assistant that watches my personal chats (LINE, Discord, Instagram, mo
 
 There is no official API for personal LINE, Instagram or Discord chats. The options are private-protocol clients (linejs, instagrapi, discord.py-self, mautrix bridges, Beeper Cloud) or the official apps themselves.
 
-We drive the **official macOS apps through the Accessibility (AX) API**:
+We drive the **official LINE and Discord macOS apps through the Accessibility (AX) API**:
 
 - Probed 2026-12-01 JST on this Mac: LINE for Mac 26.6.0 exposes the chat list (one `AXButton` per chat with name, preview, time) and, in an open chat window, every message as `AXRow > AXStaticText` with value `"<sender>, <text>, <time>[, Read]"`, plus the composer `AXTextArea` and a `Send` button. Discord desktop (Electron, after setting `AXManualAccessibility`) exposes messages with DOM ids `chat-messages-<channelId>-<messageId>`, `message-username-*`, `message-content-*`, `message-timestamp-*` and the composer.
 - Account risk is the lowest available: no session token leaves the official app, no unofficial client talks to the servers, and every send is typed into the real composer. Private-protocol routes have documented disables/checkpoints (Discord self-bots and mautrix-discord, Instagram private API, LINE protocol clients).
@@ -23,18 +23,24 @@ Beeper Desktop API (local REST + WebSocket + MCP, free tier) stays an optional c
 ## Components
 
 ```
- official apps (LINE.app, Discord.app, browser for Instagram)
+ official apps (LINE.app, Discord.app)
         │  macOS Accessibility
  axbridge (Swift CLI, JSON over stdio)        ← connectors/macos-ax
         │
  hub (TypeScript, Node 24, pnpm)              ← app/
-   ├─ connectors: line, discord (via axbridge); beeper (optional, later)
-   ├─ watcher: polls chat lists, detects new incoming messages
+   ├─ connectors: LINE and Discord via axbridge, Instagram via Brave
+   ├─ watcher: polls notifications and processes queued drafts
    ├─ store: SQLite (node:sqlite) — chats, messages, contacts, drafts, audit log
    ├─ drafter: pluggable backends — claude -p (Claude Max), codex exec, ollama (local)
    ├─ policy: per platform/contact mode — suggest | confirm (default) | auto
    ├─ web UI: unified inbox + draft review (edit / approve / reject), localhost
    └─ MCP server: tools for external agents
+
+ Instagram web client (existing signed-in Brave)
+        │  passive inbox and open-thread DOM snapshots
+ Brave MV3 extension                     ← connectors/brave-instagram
+        │  POST /api/ingest/instagram on 127.0.0.1:3419
+        └─ hub (pinned extension origin, deduplication, stored messages and draft queue)
 ```
 
 ### Modes
@@ -60,7 +66,7 @@ Context per draft: the last 6–12 turns of the thread (meaning) + 3–5 past pa
 
 ## Owner decisions (2026-12-01 JST)
 
-- Instagram: the official web client (instagram.com) in a dedicated Brave window that I sign in to myself, driven through AX like the apps. Beeper's Instagram connector was declined for its private-protocol risk.
+- Instagram (2026-12-03 JST): use the official web client in the Owner's existing signed-in Brave. After the Brave AX probe in PR #14, the Owner chose a local unpacked MV3 extension that reads visible inbox rows and already-open messages. The hub defaults Instagram to suggest mode and offers confirm mode with copy-only drafts.
 - Default drafting backend: `claude -p` on the Claude Max login. The excerpt needed for each draft goes to Anthropic.
 
 ## Open decisions
