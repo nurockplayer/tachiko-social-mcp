@@ -4,9 +4,9 @@ Each row is judged on the running product on this Mac. Status: `pass` / `fail` /
 
 | # | Scenario (what I see or do) | Status |
 |---|---|---|
-| A1 | `axbridge line chats` prints my LINE chats as JSON: name, last-message preview, time, unread count | blocked — LINE's Qt AX tree degrades to invalid elements; AX recovery restores the list only sometimes. Needs a LINE relaunch or Screen Recording for the OCR fallback (2026-12-02 JST) |
-| A2 | `axbridge line read --chat "<name>"` prints that chat's loaded messages as JSON: sender, text, time, date, direction (me/them), read flag | blocked — same as A1 |
-| A3 | `axbridge line send --chat "Keep Memo"` with text on stdin: the message appears in LINE Keep Memo | blocked — LINE composer not exposed while AX is degraded |
+| A1 | `axbridge line chats` prints my LINE chats as JSON: name, last-message preview, time, unread count | pass via Accessibility. 12 visible chats with all expected fields (2026-12-03 00:01 JST) |
+| A2 | `axbridge line read --chat "<name>"` prints that chat's loaded messages as JSON: sender, text, time, date, direction (me/them), read flag | pass via Accessibility. The live read returned messages with all expected fields (2026-12-03 00:02 JST) |
+| A3 | `axbridge line send --chat "Keep Memo"` with text on stdin: the message appears in LINE Keep Memo | pass. Unicode keyboard events entered Japanese text and emoji into the verified composer with the U.S. keyboard layout active. Shift+Return kept both lines in one outgoing message. The composer reported the line break as U+2028 and the Accessibility readback showed it as a space. Both sends cleared the composer (2026-12-03 00:50 JST). |
 | A4 | With the hub running, a new incoming LINE or Discord message is stored within 15 s | pass (source changed to Notification Center): live Discord message stored within seconds, 2026-12-02 03:06 JST; LINE notifications parsed |
 | A5 | A draft for that message appears in the web inbox within 60 s, written in my usual style and language for that contact | pass: live Discord message → pending Claude draft within ~30 s, 2026-12-02 03:06 JST |
 | A6 | In the web inbox I can edit, approve (it is sent through LINE) or reject a draft | pass on synthetic data in the browser (edit/approve/reject); live LINE send blocked by A3 |

@@ -104,6 +104,33 @@ struct Line {
         return chats
     }
 
+    private func verifiedSearchHits(_ name: String, field: AXUIElement) throws -> [AXUIElement] {
+        for attempt in 0..<3 {
+            allowUIUpdate(attempt == 0 ? 0.7 : 0.35)
+            guard let pane: AXUIElement = field.attribute("AXParent") else { continue }
+            let children = pane.children.map { ($0, $0.role) }
+            let lists = children.filter { $0.1 == "AXList" }
+            // The group appears when LINE replaces the normal chat list with search results.
+            guard field.value == name, children.contains(where: { $0.1 == "AXGroup" }),
+                  children.allSatisfy({ !$0.1.isEmpty }), lists.count == 1, let list = lists.first?.0,
+                  let rows: [AXUIElement] = list.attribute("AXRows") else { continue }
+
+            let buttons = rows.compactMap { row -> (AXUIElement, String)? in
+                // Reading AXTitle resolves Qt's placeholder cell to the actual result button.
+                guard row.role == "AXRow", let children: [AXUIElement] = row.attribute("AXChildren"),
+                      children.count == 1, let button = children.first,
+                      let title: String = button.attribute("AXTitle"), !title.isEmpty,
+                      button.role == "AXButton" else { return nil }
+                return (button, title)
+            }
+            guard buttons.count == rows.count else { continue }
+
+            // Count all possible matches when AXTitle appends a preview. The window confirms the exact name.
+            return buttons.filter { $0.1 == name || $0.1.hasPrefix(name + ", ") }.map { $0.0 }
+        }
+        throw BridgeError("Cannot verify all LINE search results")
+    }
+
     private func chatWindow(_ name: String, verifyRecipient: Bool = false) throws -> AXUIElement {
         let open = app.windows.filter { $0.title == name }
         if !verifyRecipient, let existing = open.first { return existing }
@@ -129,14 +156,21 @@ struct Line {
             scope = main
         }
         let previous = search.value
-        try search.set("AXValue", name as CFString, "Search LINE chats")
         let result: Result<AXUIElement, Error> = Result {
-            allowUIUpdate()
-            let nodes = Array(scope.descendants())
-            if verifyRecipient, nodes.contains(where: { $0.role.isEmpty }) {
-                throw BridgeError("Cannot verify all LINE search results")
+            if verifyRecipient, !previous.isEmpty, previous != name {
+                try search.set("AXValue", "" as CFString, "Clear previous LINE search")
+                allowUIUpdate(0.7)
+                guard !scope.children.contains(where: { $0.role == "AXGroup" })
+                else { throw BridgeError("LINE did not clear previous search results") }
             }
-            let hits = nodes.filter { $0.role == "AXButton" && $0.title == name }
+            try search.set("AXValue", name as CFString, "Search LINE chats")
+            let hits: [AXUIElement]
+            if verifyRecipient {
+                hits = try verifiedSearchHits(name, field: search)
+            } else {
+                allowUIUpdate()
+                hits = scope.descendants().filter { $0.role == "AXButton" && $0.title == name }
+            }
             if hits.count > 1 { throw BridgeError("LINE search returned multiple chats with that name") }
             guard let hit = hits.first
             else { throw BridgeError("LINE search returned no exact chat match") }
@@ -207,8 +241,9 @@ struct Line {
     }
 
     private func messageValue(_ row: AXUIElement) -> String? {
-        guard row.role == "AXRow", let label = row.children.first, label.role == "AXStaticText" else { return nil }
-        return label.attribute("AXValue")
+        guard row.role == "AXRow", let label = row.children.first,
+              let value: String = label.attribute("AXValue"), label.role == "AXStaticText" else { return nil }
+        return value
     }
 
     private func messageScrollbar(_ list: AXUIElement?, in target: AXUIElement) -> AXUIElement? {
@@ -313,7 +348,47 @@ struct Line {
         target.descendants(stopAtLists: true).first { $0.role == "AXTextArea" }
     }
 
+    private func requireComposerFocus(_ composer: AXUIElement, in target: AXUIElement) throws {
+        guard process.isActive,
+              let window: AXUIElement = app.attribute("AXFocusedWindow"), CFEqual(window, target),
+              let focused: AXUIElement = app.attribute("AXFocusedUIElement"), CFEqual(focused, composer)
+        else { throw BridgeError("LINE did not focus the requested composer") }
+    }
+
+    private func postKey(_ key: CGKeyCode, flags: CGEventFlags = [], unicode: [UInt16] = []) throws {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
+        else { throw BridgeError("Could not create LINE keyboard event") }
+        for event in [down, up] {
+            event.flags = flags
+            if !unicode.isEmpty {
+                event.keyboardSetUnicodeString(stringLength: unicode.count, unicodeString: unicode)
+            }
+            event.postToPid(process.processIdentifier)
+        }
+    }
+
+    private func unicodeChunks(_ line: String) throws -> [[UInt16]] {
+        var chunks: [[UInt16]] = []
+        var chunk: [UInt16] = []
+        for character in line {
+            let units = String(character).utf16
+            guard units.count <= 20
+            else { throw BridgeError("A LINE message character exceeds 20 UTF-16 units") }
+            if chunk.count + units.count > 20 {
+                chunks.append(chunk)
+                chunk = []
+            }
+            chunk.append(contentsOf: units)
+        }
+        if !chunk.isEmpty { chunks.append(chunk) }
+        return chunks
+    }
+
     func send(_ name: String, text: String) throws {
+        let expected = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = try expected.components(separatedBy: "\n").map(unicodeChunks)
         let previous = NSWorkspace.shared.frontmostApplication
         defer { restoreFocus(previous) }
         process.activate()
@@ -323,29 +398,52 @@ struct Line {
         let target = try chatWindow(name, verifyRecipient: true)
         try target.perform("AXRaise", "Raise requested LINE chat")
         allowUIUpdate()
-        guard let composer = composer(in: target), let draft: String = composer.attribute("AXValue")
+        guard let composer = composer(in: target)
+        else { throw BridgeError("LINE composer is unavailable") }
+        if (composer.attribute("AXFocused") as Bool?) != true {
+            try composer.set("AXFocused", kCFBooleanTrue, "Focus LINE composer")
+            allowUIUpdate()
+        }
+        try requireComposerFocus(composer, in: target)
+        guard let draft: String = composer.attribute("AXValue")
         else { throw BridgeError("LINE composer is unavailable") }
         guard draft.isEmpty else { throw BridgeError("LINE composer already contains a draft") }
-        try composer.set("AXValue", text as CFString, "Fill LINE composer")
-        guard composer.value == text else { throw BridgeError("LINE composer did not accept the full message") }
 
-        if let button = target.descendants(stopAtLists: true).first(where: {
+        for (index, chunks) in lines.enumerated() {
+            if index > 0 {
+                try requireComposerFocus(composer, in: target)
+                try postKey(36, flags: .maskShift) // Shift+Return
+            }
+            for chunk in chunks {
+                try requireComposerFocus(composer, in: target)
+                try postKey(0, unicode: chunk)
+            }
+        }
+        allowUIUpdate(0.7)
+        let button = target.descendants(stopAtLists: true).first {
             $0.role == "AXButton" && $0.title == "Send"
-        }) {
+        }
+        try requireComposerFocus(composer, in: target)
+        guard let actual: String = composer.attribute("AXValue")
+        else { throw BridgeError("LINE composer is unavailable after typing") }
+        let normalized = actual.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let matches = normalized.utf16.elementsEqual(expected.utf16) { actual, expected in
+            // LINE exposes a Shift+Return line break as U+2028 in the composer.
+            actual == expected || (actual == 0x2028 && expected == 0x000A)
+        }
+        // On mismatch leave the composer untouched: it may also hold text the user typed meanwhile,
+        // so clearing it could destroy their draft. Nothing is sent; the caller reports the error.
+        guard matches else {
+            throw BridgeError("LINE composer did not accept the full message; unsent text was left in the composer")
+        }
+        if let button {
             try button.perform("AXPress", "Send LINE message")
         } else {
-            try composer.set("AXFocused", kCFBooleanTrue, "Focus LINE composer")
-            guard process.isActive, let focused: AXUIElement = app.attribute("AXFocusedUIElement"),
-                  CFEqual(focused, composer), composer.value == text
-            else { throw BridgeError("LINE did not focus the requested composer") }
-            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false)
-            else { throw BridgeError("Could not create LINE send key event") }
-            down.postToPid(process.processIdentifier)
-            up.postToPid(process.processIdentifier)
+            try postKey(36) // Return
         }
         allowUIUpdate()
-        guard let remaining: String = composer.attribute("AXValue"), remaining.isEmpty
+        guard (composer.attribute("AXValue") as String?) == ""
         else { throw BridgeError("LINE did not clear the composer after send") }
     }
 }
