@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 
 struct Line {
     let process: NSRunningApplication
@@ -166,7 +167,16 @@ struct Line {
             try search.set("AXValue", name as CFString, "Search LINE chats")
             let hits: [AXUIElement]
             if verifyRecipient {
-                hits = try verifiedSearchHits(name, field: search)
+                do {
+                    hits = try verifiedSearchHits(name, field: search)
+                } catch {
+                    // Qt sometimes leaves a result row as an unresolved placeholder; typing the query
+                    // again makes LINE rebuild the rows. Verification itself stays unchanged.
+                    try search.set("AXValue", "" as CFString, "Clear LINE search")
+                    allowUIUpdate(0.7)
+                    try search.set("AXValue", name as CFString, "Search LINE chats again")
+                    hits = try verifiedSearchHits(name, field: search)
+                }
             } else {
                 allowUIUpdate()
                 hits = scope.descendants().filter { $0.role == "AXButton" && $0.title == name }
@@ -394,6 +404,10 @@ struct Line {
         process.activate()
         allowUIUpdate()
         guard process.isActive else { throw BridgeError("Could not activate LINE") }
+        // An active input method (Zhuyin, Kotoeri, ...) would intercept the typed text;
+        // type through the ASCII-capable layout and put the user's input source back afterwards.
+        let inputSource = try selectASCIIInputSource()
+        defer { inputSource.restore() }
 
         let target = try chatWindow(name, verifyRecipient: true)
         try target.perform("AXRaise", "Raise requested LINE chat")
@@ -446,4 +460,23 @@ struct Line {
         guard (composer.attribute("AXValue") as String?) == ""
         else { throw BridgeError("LINE did not clear the composer after send") }
     }
+}
+
+private struct InputSourceSelection {
+    let original: TISInputSource?
+
+    func restore() {
+        if let original { TISSelectInputSource(original) }
+    }
+}
+
+private func selectASCIIInputSource() throws -> InputSourceSelection {
+    let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
+    guard let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()
+    else { throw BridgeError("No ASCII-capable keyboard layout is available") }
+    if let current, CFEqual(current, ascii) { return InputSourceSelection(original: nil) }
+    guard TISSelectInputSource(ascii) == noErr
+    else { throw BridgeError("Could not select an ASCII-capable keyboard layout") }
+    allowUIUpdate(0.2)
+    return InputSourceSelection(original: current)
 }
