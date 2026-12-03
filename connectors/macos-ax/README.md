@@ -1,9 +1,17 @@
 # axbridge
 
 `axbridge` drives the official LINE and Discord desktop apps through macOS
-Accessibility. Run the apps signed in and grant Accessibility permission to
-the process launching the CLI. Build and test with Swift 6 or newer. LINE
-parsing uses the English AX labels.
+Accessibility. Run the apps signed in. Build and test with Swift 6 or newer.
+LINE parsing uses the English AX labels.
+
+`axbridge` restarts itself as its own privacy-responsible process, so macOS
+checks permissions against the binary, not the terminal or launchd job that
+started it. In System Settings > Privacy & Security, add
+`connectors/macos-ax/.build/release/axbridge` with the `+` button under
+Accessibility, Full Disk Access (Notification Center database) and, for the OCR
+fallback, Screen Recording. The build is ad-hoc signed, so after each rebuild
+remove and add the binary again in each list. Without Full Disk Access the
+Notification Center database reads as empty rather than failing.
 
 ```sh
 tachi-run --host -- connectors/macos-ax/scripts/build.sh

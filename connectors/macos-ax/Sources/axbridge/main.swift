@@ -71,6 +71,8 @@ private func run(_ args: [String]) async throws {
     }
 }
 
+becomeResponsibleProcess()
+
 do {
     try await run(Array(CommandLine.arguments.dropFirst()))
 } catch {

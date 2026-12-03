@@ -31,6 +31,19 @@ pnpm -C app start
 curl http://127.0.0.1:3419/health
 ```
 
+To keep the hub running after login, install it as a LaunchAgent. The agent
+restarts the hub if it exits and logs to `~/Library/Logs/tachiko-social-hub.log`.
+Rerun `install` after changing the Node version or moving the repository.
+
+```sh
+app/scripts/launchagent.sh install
+app/scripts/launchagent.sh uninstall
+```
+
+Grant the permissions to the `axbridge` binary itself, as described in
+`connectors/macos-ax/README.md`. A launchd job has no terminal permissions
+to borrow.
+
 The hub requires an `axbridge` build with the `notifications` command and
 permission to read the macOS Notification Center database. The first poll
 starts at the current time. Later polls resume from the last stored delivery
