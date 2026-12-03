@@ -69,8 +69,9 @@ function renderChats() {
   h('div', { class: 'row' },
     h('span', { class: 'name' }, chat.name),
     chat.platform && h('span', { class: 'badge' }, PLATFORM[chat.platform] ?? chat.platform),
+    chat.signal && h('span', { class: 'badge' }, '僅收件匣預覽'),
     chat.pending_drafts > 0 && h('span', { class: 'badge pending' }, `${chat.pending_drafts} 草稿`),
-    h('span', { class: `badge mode-${chat.mode}` }, MODE_LABEL[chat.mode] ?? chat.mode)),
+    !chat.signal && h('span', { class: `badge mode-${chat.mode}` }, MODE_LABEL[chat.mode] ?? chat.mode)),
   h('div', { class: 'row' },
     h('span', { class: 'preview', style: 'flex:1' }, chat.preview),
     h('span', { class: 'preview' }, chat.time)))));
@@ -79,7 +80,11 @@ function renderChats() {
 }
 
 async function refreshChats() {
-  state.chats = await api('/chats');
+  const [chats, signals] = await Promise.all([api('/chats'), api('/instagram/signals')]);
+  state.chats = [...chats, ...signals.map(signal => ({
+    id: signal.id, name: signal.title, time: signal.time, preview: signal.preview, signal,
+    mode: 'suggest', platform: 'instagram', pending_drafts: Number(signal.draft?.status === 'pending'),
+  }))];
   renderChats();
 }
 
@@ -87,6 +92,7 @@ async function refreshChats() {
 
 function openChat(chat) {
   state.current = chat.id;
+  state.previewOnly = Boolean(chat.signal);
   state.draft = null;
   state.draftKey = '';
   state.threadKey = '\0';
@@ -103,7 +109,7 @@ function openChat(chat) {
     h('div', { id: 'draft' }),
     h('div', { id: 'settings' }));
   if (chat.platform === 'line') renderTools();
-  loadSettings(chat);
+  if (!chat.signal) loadSettings(chat);
   refreshDetail();
 }
 
@@ -155,6 +161,19 @@ function renderThread() {
 async function refreshDetail() {
   const id = state.current;
   if (!id) return;
+  if (state.previewOnly) {
+    const signal = state.chats.find(c => c.id === id)?.signal;
+    if (!signal) {
+      state.current = null;
+      $('app').classList.remove('open');
+      $('detail').replaceChildren();
+      return;
+    }
+    $('thread').replaceChildren(h('p', { class: 'hint' }, '草稿只參考收件匣預覽。'), h('p', {}, signal.preview));
+    renderDraftStatus(signal.draft?.status === 'failed' ? [signal.draft] : []);
+    renderDraft(signal.draft?.status === 'pending' ? signal.draft : null);
+    return;
+  }
   const [thread, drafts] = await Promise.all([
     api(chatPath(id, 'messages')), api(`/drafts?chat=${encodeURIComponent(id)}`),
   ]);
@@ -218,7 +237,7 @@ function renderDraft(draft, force = false) {
   slot.replaceChildren(draftCard(draft, chat));
 }
 
-function draftCard(draft, { id, name, mode, platform }) {
+function draftCard(draft, { id, name, mode, platform, signal }) {
   const message = h('div', {});
   const note = (text, cls = '') => message.replaceChildren(h('div', { class: `note ${cls}` }, text));
   const generate = label => h('button', {
@@ -236,7 +255,7 @@ function draftCard(draft, { id, name, mode, platform }) {
   }, label);
 
   if (!draft) {
-    return h('div', { class: 'card' }, h('h3', {}, '回覆草稿'), h('p', { class: 'hint' }, '目前沒有待確認的草稿。'), generate('產生草稿'), message);
+    return h('div', { class: 'card' }, h('h3', {}, '回覆草稿'), h('p', { class: 'hint' }, '目前沒有待確認的草稿。'), !signal && generate('產生草稿'), message);
   }
   const area = h('textarea', { value: draft.text, lang: 'zh-Hant', rows: 4 });
   const buttons = [];
@@ -253,7 +272,7 @@ function draftCard(draft, { id, name, mode, platform }) {
     }
     lock(false);
   };
-  const copyOnly = platform === 'discord' || mode === 'suggest';
+  const copyOnly = platform !== 'line' || mode === 'suggest';
   const send = h('button', {
     class: 'primary',
     onclick: guard(async () => {
@@ -307,10 +326,13 @@ async function loadSettings({ id, name, platform }) {
   const slot = $('settings');
   const contact = await api(chatPath(id, 'contact')).catch(() => null);
   if (!contact || id !== state.current) return;
-  const modes = Object.keys(MODE_LABEL).filter(mode => platform === 'line' || mode === 'ignore' || mode === 'suggest');
+  const modes = Object.keys(MODE_LABEL).filter(mode => platform === 'line' || mode === 'ignore' ||
+    mode === 'suggest' || (platform === 'instagram' && mode === 'confirm'));
   const mode = h('select', {}, ...modes.map(v => h('option', { value: v, selected: v === contact.mode }, MODE_LABEL[v])));
-  const explainer = h('p', { class: 'hint' }, MODES[contact.mode]);
-  mode.onchange = () => { explainer.textContent = MODES[mode.value]; };
+  const modeDescription = value => platform === 'instagram' && value === 'confirm'
+    ? '可確認並複製草稿，再到 Instagram 手動傳送。' : MODES[value];
+  const explainer = h('p', { class: 'hint' }, modeDescription(contact.mode));
+  mode.onchange = () => { explainer.textContent = modeDescription(mode.value); };
   const auto = h('input', { type: 'checkbox', checked: contact.auto_draft });
   const profile = h('textarea', { rows: 4, value: contact.profile, lang: 'zh-Hant', placeholder: '關係、語言、語氣備註，例如：同事；用日文；語氣禮貌簡短。' });
   const area = h('div', {});

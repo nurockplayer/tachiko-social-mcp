@@ -4,6 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import { z } from 'zod';
 import { HubError } from './hub.ts';
 import type { Hub } from './hub.ts';
+import { instagramOrigin, instagramSnapshotSchema } from './instagram.ts';
 import { modeSchema } from './store.ts';
 
 export const revisionSchema = z.object({ revision: z.number().int().positive() });
@@ -40,18 +41,26 @@ const assets: Record<string, [string, string]> = {
 export function createApi(hub: Hub, approvers: string[]) {
   async function route(request: IncomingMessage) {
     const host = `127.0.0.1:${request.socket.localPort}`;
-    if (request.headers.host !== host ||
-      (request.headers.origin && request.headers.origin !== `http://${host}`)) {
+    if (request.headers.host !== host) {
       throw new HubError(403, 'Expected loopback origin');
     }
     const url = new URL(request.url ?? '/', `http://${host}`);
     const path = url.pathname;
     const method = request.method;
+    if (method === 'POST' && path === '/api/ingest/instagram') {
+      if (request.headers.origin !== instagramOrigin) throw new HubError(403, 'Expected Instagram extension origin');
+      hub.ingestInstagram(await body(request, instagramSnapshotSchema));
+      return { ok: true };
+    }
+    if (request.headers.origin && request.headers.origin !== `http://${host}`) {
+      throw new HubError(403, 'Expected loopback origin');
+    }
     const name = request.headers['x-tachiko-mcp-client'];
     const actor = typeof name === 'string' && approvers.includes(name) ? 'mcp-approver' : 'mcp';
 
     if (method === 'GET' && path === '/health') return { ok: true };
     if (method === 'GET' && path === '/chats') return hub.store.chats();
+    if (method === 'GET' && path === '/instagram/signals') return hub.store.instagramSignals();
     if (method === 'GET' && path === '/drafts') {
       return hub.store.drafts(url.searchParams.get('chat') ?? undefined);
     }

@@ -14,4 +14,4 @@ Each row is judged on the running product on this Mac. Status: `pass` / `fail` /
 | A8 | From Claude Code via MCP I can list chats, read a thread, create a draft; a send to a `confirm` contact lands in the review queue instead of going out | pass: MCP stdio lists 10 tools and list_chats against the live hub; confirm-mode send queues (vitest) |
 | A9 | Switching the drafter backend (claude / codex / ollama) in config changes which model writes drafts, with no code change | pass (vitest: adapter selection) |
 | A10 | `axbridge discord read` prints the messages of the open Discord DM | pass: 35 messages with ids from the open Discord DM, 2026-12-02 JST |
-| A11 | Instagram DMs in a signed-in Brave window: `axbridge instagram` lists threads, reads the open thread, sends to a chat I name | todo |
+| A11 | In the Owner's signed-in Brave, an unread Instagram inbox row produces a copyable, preview-only suggestion per unread episode. Open-thread snapshots store visible messages under the thread ID. | todo live load and ingest. Inbox DOM structure inspected in Brave on 2026-12-03 JST. |
