@@ -25,7 +25,9 @@ function instagramSnapshot(document, location) {
   const key = instagramThreadKey(location.pathname);
   let selectedTitle;
   const inbox = [];
-  for (const row of document.querySelectorAll(s.threadLink + ', ' + s.inboxButton)) {
+  const rowsInInbox = [...document.querySelectorAll(s.threadLink + ', ' + s.inboxButton)];
+  const selectedRows = rowsInInbox.filter(row => row.matches(s.selected));
+  for (const row of rowsInInbox) {
     const link = row.closest(s.threadLink);
     if (link && link !== row) continue;
     const titleNode = row.querySelector(s.inboxTitle);
@@ -33,15 +35,20 @@ function instagramSnapshot(document, location) {
     const title = instagramText(titleNode);
     if (!title || !previewNode) continue;
     const href = link?.getAttribute('href');
-    const threadKey = href ? instagramThreadKey(new URL(href, location.href).pathname) : null;
+    const selected = selectedRows.length === 1 && selectedRows[0] === row;
+    const threadKey = href ? instagramThreadKey(new URL(href, location.href).pathname) : selected ? key : null;
     const rawPreview = instagramText(previewNode);
     const self = /^(?:You|你|您|あなた)\s*[:：]\s*/i.exec(rawPreview);
-    const time = instagramText(row.querySelector(s.inboxTime));
+    const timeNode = row.querySelector(s.inboxTime);
+    const time = instagramText(timeNode);
+    const datetime = timeNode?.getAttribute('datetime');
+    const timestamp = datetime ? Date.parse(datetime) : NaN;
     const titleLine = titleNode.closest(s.inboxTitleText).parentElement.parentElement;
     const unread = Boolean(titleLine.querySelector(s.unread));
     inbox.push({ key: threadKey, title, preview: self ? rawPreview.slice(self[0].length) : rawPreview,
-      time, unread, direction: self ? 'out' : 'in' });
-    if ((threadKey && threadKey === key) || row.matches(s.selected)) selectedTitle = title;
+      time, unread, direction: self ? 'out' : 'in',
+      ...(Number.isFinite(timestamp) && { timestamp: new Date(timestamp).toISOString() }) });
+    if ((threadKey && threadKey === key) || selected) selectedTitle = title;
   }
 
   if (!key) return { inbox, thread: null };

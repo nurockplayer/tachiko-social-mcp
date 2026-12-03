@@ -6,7 +6,7 @@ function publishInstagramSnapshot() {
   const serialized = JSON.stringify(snapshot);
   if (serialized === lastSent) return;
   lastSent = serialized;
-  chrome.runtime.sendMessage(snapshot).then(result => {
+  chrome.runtime.sendMessage({ ...snapshot, observedAt: Date.now() }).then(result => {
     if (!result?.ok) throw new Error('Instagram ingest failed');
   }).catch(() => {
     if (lastSent === serialized) lastSent = '';

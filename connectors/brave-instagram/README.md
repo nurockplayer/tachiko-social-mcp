@@ -18,4 +18,6 @@ The two host permissions cover Instagram and the loopback hub. Draft generation 
 
 ## DOM structure observed
 
-On 2026-12-03 JST, the inbox used `div[role="button"][tabindex]` rows with nested title spans carrying `title`. The preview lived in a `span[dir="auto"]` under a `data-visualcompletion` container. The time was an `abbr` and the unread indicator was an SVG with an accessible label beside the title. The inspected thread rows exposed no thread href. The hub groups keyless rows by display title until it can associate a stable thread key. Open-thread parsing has synthetic fixture coverage.
+On 2026-12-03 JST, the inbox used `div[role="button"][tabindex]` rows with nested title spans carrying `title`. The preview lived in a `span[dir="auto"]` under a `data-visualcompletion` container. The time was an `abbr` and the unread indicator was an SVG with an accessible label beside the title. The inspected thread rows exposed no thread href.
+
+The hub defers previews for duplicate-title rows until it sees a thread key. Opening either chat yourself lets the hub ingest that thread by its key. Identical preview text can count as a new message when the DOM exposes a newer timestamp, a relative age reset, or a transition to unread without an exact timestamp. Open-thread parsing has synthetic fixture coverage.

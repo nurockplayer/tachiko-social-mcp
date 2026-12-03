@@ -15,6 +15,7 @@ const digest = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).
 const origin = 'chrome-extension://' + digest.slice(0, 32).replace(/./g, digit => String.fromCharCode(97 + parseInt(digit, 16)));
 const path = '/api/ingest/instagram';
 const inbox: InstagramSnapshot = {
+  observedAt: 60_000,
   inbox: [{ key: null, title: 'Demo group', preview: 'First fixture', time: '1m', unread: true, direction: 'in' }],
   thread: null,
 };
@@ -72,8 +73,9 @@ it('dedupes an inbox preview and its loaded message, then drafts once per new in
   const headers = { Origin: origin };
   const since = store.notificationSince();
   expect((await post(inbox, headers)).status).toBe(200);
-  expect((await post({ ...inbox, inbox: [{ ...inbox.inbox[0], time: '2m' }] }, headers)).status).toBe(200);
-  const open: InstagramSnapshot = { inbox: [], thread: {
+  expect((await post({ ...inbox, observedAt: 120_000, inbox: [{ ...inbox.inbox[0], time: '2m' }] }, headers))
+    .status).toBe(200);
+  const open: InstagramSnapshot = { observedAt: 180_000, inbox: [], thread: {
     key: 'fixture-thread', title: 'Demo group', messages: [
       { sender: 'Fixture A', text: 'First fixture', time: '', direction: 'in' },
       { sender: null, text: 'Fixture answer', time: '', direction: 'out' },
@@ -109,4 +111,41 @@ it('dedupes an inbox preview and its loaded message, then drafts once per new in
   expect(() => hub.loadThread(id)).toThrow('Instagram threads are loaded in Brave');
   expect(connector.sends).toEqual([]);
   expect(connector.reads).toEqual([]);
+});
+
+it('defers same-title keyless rows and keeps their keyed previews and drafts separate', async () => {
+  const headers = { Origin: origin };
+  const first = inbox.inbox[0];
+  const second = { ...first, preview: 'A different fixture' };
+  expect((await post({ ...inbox, inbox: [first, second] }, headers)).status).toBe(200);
+  expect((await post({ ...inbox, observedAt: 120_000 }, headers)).status).toBe(200);
+  expect(store.chats()).toEqual([]);
+
+  expect((await post({ ...inbox, observedAt: 180_000, inbox: [
+    { ...first, key: 'fixture-one' }, second,
+  ] }, headers)).status).toBe(200);
+  expect((await post({ ...inbox, observedAt: 240_000, inbox: [
+    { ...second, key: 'fixture-two' },
+  ] }, headers)).status).toBe(200);
+  await new Watcher(hub).poll();
+  expect(store.chats().map(chat => chat.id).sort()).toEqual(['instagram:fixture-one', 'instagram:fixture-two']);
+  expect(store.thread('instagram:fixture-one').map(message => message.text)).toEqual([first.preview]);
+  expect(store.thread('instagram:fixture-two').map(message => message.text)).toEqual([second.preview]);
+  expect(backend.mock.calls.map(([context]) => context.recent.map(turn => turn.text)))
+    .toEqual([[first.preview], [second.preview]]);
+});
+
+it('stores consecutive identical inbox messages when the displayed age resets', async () => {
+  const headers = { Origin: origin };
+  const row = inbox.inbox[0];
+  const first = { ...inbox, inbox: [{ ...row, time: 'now' }] };
+  const ageTick = { ...inbox, observedAt: 120_000 };
+  const second = { ...first, observedAt: 180_000 };
+  for (const snapshot of [first, ageTick, first, second, second]) {
+    expect((await post(snapshot, headers)).status).toBe(200);
+  }
+  await new Watcher(hub).poll();
+  const id = 'instagram:title:Demo group';
+  expect(store.thread(id).map(message => message.text)).toEqual([row.preview, row.preview]);
+  expect(store.drafts(id)).toHaveLength(2);
 });

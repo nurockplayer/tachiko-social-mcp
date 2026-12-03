@@ -5,7 +5,7 @@ import type { InstagramSnapshot } from '../src/instagram.ts';
 
 const source = readFileSync(new URL('../../connectors/brave-instagram/selectors.js', import.meta.url), 'utf8');
 const parse = new Function(source + '\nreturn instagramSnapshot;')() as
-  (document: unknown, location: URL) => InstagramSnapshot;
+  (document: unknown, location: URL) => Omit<InstagramSnapshot, 'observedAt'>;
 const { window } = new JSDOM();
 afterEach(() => { window.document.body.replaceChildren(); });
 
@@ -26,16 +26,21 @@ it('parses the inbox, ignoring the notes carousel and retaining keys only when e
     <a href="/direct/t/fixture-thread/">
       <div role="button" tabindex="0">
         <div><div><span dir="auto"><span title="Demo duet">Demo duet</span></span></div></div>
-        <div data-visualcompletion="ignore-dynamic"><span dir="auto">You: Ready.</span><abbr>3h</abbr></div>
+        <div data-visualcompletion="ignore-dynamic"><span dir="auto">You: Ready.</span>
+          <time datetime="2020-01-01T10:00:00Z">3h</time></div>
       </div>
     </a>`;
   expect(parse(window.document, new URL('https://www.instagram.com/direct/inbox/'))).toEqual({
     inbox: [
       { key: null, title: 'Demo group', preview: 'Next rehearsal?', time: '2h', unread: true, direction: 'in' },
-      { key: 'fixture-thread', title: 'Demo duet', preview: 'Ready.', time: '3h', unread: false, direction: 'out' },
+      { key: 'fixture-thread', title: 'Demo duet', preview: 'Ready.', time: '3h', timestamp: '2020-01-01T10:00:00.000Z',
+        unread: false, direction: 'out' },
     ],
     thread: null,
   });
+  window.document.querySelector('[role="button"]:not(li *, a *)')!.setAttribute('aria-current', 'true');
+  const open = parse(window.document, new URL('https://www.instagram.com/direct/t/fixture-selected/'));
+  expect(open.inbox[0].key).toBe('fixture-selected');
 });
 
 it('parses loaded rows, preserving direction and the incoming group sender', () => {
