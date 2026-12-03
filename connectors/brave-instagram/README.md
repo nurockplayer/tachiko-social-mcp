@@ -20,4 +20,11 @@ The two host permissions cover Instagram and the loopback hub. Draft generation 
 
 On 2026-12-03 JST, the inbox used `div[role="button"][tabindex]` rows with nested title spans carrying `title`. The preview lived in a `span[dir="auto"]` under a `data-visualcompletion` container. The time was an `abbr` and the unread indicator was an SVG with an accessible label beside the title. The inspected thread rows exposed no thread href.
 
-The hub defers previews for duplicate-title rows until it sees a thread key. Opening either chat yourself lets the hub ingest that thread by its key. Identical preview text can count as a new message when the DOM exposes a newer timestamp, a relative age reset, or a transition to unread without an exact timestamp. Open-thread parsing has synthetic fixture coverage.
+Open-thread parsing has synthetic fixture coverage.
+
+## Limitations
+
+- Two conversations with the same display title and no visible thread key can share a stored chat until the hub sees a thread key. The hub defers keyless rows when it detects a title collision. Opening a conversation lets the hub ingest the thread by its key.
+- Two consecutive identical inbox previews are stored once when their displayed age and unread state stay the same and the DOM exposes no newer exact timestamp.
+
+Instagram drafts are copy-only. A future sending feature will type only into an open `/direct/t/<id>/` thread whose ID matches the intended conversation.

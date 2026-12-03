@@ -113,6 +113,21 @@ it('dedupes an inbox preview and its loaded message, then drafts once per new in
   expect(connector.reads).toEqual([]);
 });
 
+it('keeps newer stored messages after an overlapping older thread window', async () => {
+  const headers = { Origin: origin };
+  const snapshot = (texts: string[]): InstagramSnapshot => ({
+    observedAt: 60_000, inbox: [], thread: {
+      key: 'fixture-thread', title: 'Demo group', messages: texts.map(text => ({
+        sender: 'Fixture sender', text, time: '', direction: 'in',
+      })),
+    },
+  });
+  expect((await post(snapshot(['B', 'C']), headers)).status).toBe(200);
+  expect((await post(snapshot(['A', 'B']), headers)).status).toBe(200);
+  expect(store.thread('instagram:fixture-thread').map(message => message.text)).toEqual(['A', 'B', 'C']);
+  expect(store.notificationDrafts()).toEqual([]);
+});
+
 it('defers same-title keyless rows and keeps their keyed previews and drafts separate', async () => {
   const headers = { Origin: origin };
   const first = inbox.inbox[0];

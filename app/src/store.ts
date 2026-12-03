@@ -248,6 +248,7 @@ export class Store {
     if (!row.preview) return;
 
     const same = prior?.text === row.preview && prior.direction === row.direction;
+    // Identical observations count once. See connectors/brave-instagram/README.md#limitations.
     const renewed = same && observation && instagramPreviewRenewed(observation, row);
     let occurrences = observation?.occurrences ?? 0;
     if (!same || renewed || !observation) {
@@ -294,6 +295,7 @@ export class Store {
       const matchingRows = inbox.filter(row => !row.key && thread?.title === row.title);
       let openChat: string | undefined;
       for (const row of inbox) {
+        // Keyless rows can share a chat by title. See connectors/brave-instagram/README.md#limitations.
         const collision = ambiguous(row.title);
         if (collision && !row.key) continue;
         const key = row.key ?? (matchingRows.length === 1 && matchingRows[0] === row ? thread!.key : null);
@@ -397,19 +399,31 @@ export class Store {
     const known = stored.filter(message => !message.provisional);
     const previews = stored.filter(message => message.provisional);
     const seen = counts(known);
-    const inThread = counts(visible);
+    const knownKeys = instagram ? known.map(messageKey) : [];
+    const visibleRows = visible.map(message => ({ ...message, provisional: 0 }));
+    const sequence: (StoredMessage | typeof visibleRows[number])[] = [];
 
     // Match newly visible messages to the most recent provisional entries.
-    let lastKnown = -1;
+    let nextKnown = 0;
+    let nextVisible = 0;
     const matchedPreviews = new Set<number>();
     const entries = [...visible.entries()];
     for (const [position, message] of instagram ? entries : entries.reverse()) {
       const key = messageKey(message);
-      const occurrences = seen.get(key) ?? 0;
-      if (occurrences) {
-        seen.set(key, occurrences - 1);
-        lastKnown = position;
-        continue;
+      if (instagram) {
+        const overlap = knownKeys.indexOf(key, nextKnown);
+        if (overlap !== -1) {
+          sequence.push(...known.slice(nextKnown, overlap), ...visibleRows.slice(nextVisible, position + 1));
+          nextKnown = overlap + 1;
+          nextVisible = position + 1;
+          continue;
+        }
+      } else {
+        const occurrences = seen.get(key) ?? 0;
+        if (occurrences) {
+          seen.set(key, occurrences - 1);
+          continue;
+        }
       }
       const index = previews.findLastIndex(preview => instagram ? matchesInstagramPreview(preview, message) :
         preview.direction === message.direction && preview.text === message.text &&
@@ -420,30 +434,33 @@ export class Store {
       }
     }
 
-    // LINE supplies no IDs. Keep multiplicity for identical rows in the visible thread.
-    const older = known.toReversed().filter(message => {
-      const key = messageKey(message);
-      const occurrences = inThread.get(key) ?? 0;
-      inThread.set(key, Math.max(0, occurrences - 1));
-      return occurrences === 0;
-    }).reverse();
+    if (instagram) {
+      sequence.push(...known.slice(nextKnown));
+    } else {
+      // LINE supplies no IDs. Keep multiplicity for identical rows in the visible thread.
+      const inThread = counts(visible);
+      const older = known.toReversed().filter(message => {
+        const key = messageKey(message);
+        const occurrences = inThread.get(key) ?? 0;
+        inThread.set(key, Math.max(0, occurrences - 1));
+        return occurrences === 0;
+      }).reverse();
+      sequence.push(...older);
+    }
+    const tailOffset = sequence.length - nextVisible;
+    sequence.push(...visibleRows.slice(nextVisible), ...previews);
 
     this.db.prepare('DELETE FROM messages WHERE chat = ?').run(chat);
-    const sequence = [
-      ...older,
-      ...visible.map(message => ({ ...message, provisional: 0 })),
-      ...previews,
-    ];
     const insert = this.db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
     for (const [index, message] of sequence.entries()) {
       insert.run(chat, index + 1, message.sender, message.text, message.time, message.date,
         message.direction, Number(message.read), message.provisional);
     }
     if (instagram) {
-      const anchor = lastKnown >= 0 ? lastKnown : Math.max(-1, ...matchedPreviews);
+      const anchor = nextVisible > 0 ? nextVisible - 1 : Math.max(-1, ...matchedPreviews);
       for (let index = anchor + 1; anchor >= 0 && index < visible.length; index++) {
         if (visible[index].direction === 'in' && !matchedPreviews.has(index)) {
-          this.queueInstagramDraft(chat, instagram(chat, older.length + index + 1));
+          this.queueInstagramDraft(chat, instagram(chat, tailOffset + index + 1));
         }
       }
     }
