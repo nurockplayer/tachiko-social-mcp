@@ -198,7 +198,7 @@ export class Store {
 
   private observeInstagramSignal(row: InstagramPreview, observedAt: number) {
     const prior = this.db.prepare(`
-      SELECT id, unread, observed_at FROM instagram_signals
+      SELECT id, unread, observed_at, preview, direction FROM instagram_signals
       WHERE thread_key = ? OR (row_id = ? AND (thread_key IS NULL OR ? IS NULL OR thread_key = ?))
       ORDER BY observed_at DESC LIMIT 1
     `).get(row.key, row.rowId, row.key, row.key);
@@ -206,6 +206,15 @@ export class Store {
     if (!row.unread) {
       if (prior) this.db.prepare('UPDATE instagram_signals SET unread = 0, observed_at = ? WHERE id = ?')
         .run(observedAt, prior.id);
+    } else if (prior?.unread && (prior.preview !== row.preview || prior.direction !== row.direction)) {
+      // A different latest message within one unread episode supersedes the earlier suggestion:
+      // retire it (hidden, no longer approvable) and start a new signal for the new preview.
+      this.db.prepare(`
+        UPDATE instagram_signals SET unread = 0,
+          draft = json_set(coalesce(draft, '{}'), '$.status', 'rejected') WHERE id = ?
+      `).run(prior.id);
+      this.db.prepare('INSERT INTO instagram_signals VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL)')
+        .run(randomUUID(), row.rowId, row.key, row.title, row.preview, row.direction, row.time, observedAt);
     } else if (prior?.unread) {
       this.db.prepare(`
         UPDATE instagram_signals SET observed_at = ?, row_id = ?,
@@ -257,7 +266,10 @@ export class Store {
 
   saveInstagramSuggestion(id: string, result: DraftResult, revision: number, status: InstagramSuggestion['status']) {
     const draft = { ...result, id, revision, status };
-    this.db.prepare('UPDATE instagram_signals SET draft = ? WHERE id = ?').run(JSON.stringify(draft), id);
+    // A superseded signal stays retired even if a generation for it finishes later.
+    this.db.prepare(`
+      UPDATE instagram_signals SET draft = ? WHERE id = ? AND json_extract(draft, '$.status') IS NOT 'rejected'
+    `).run(JSON.stringify(draft), id);
     return draft;
   }
 

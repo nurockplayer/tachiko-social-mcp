@@ -196,3 +196,24 @@ it('uses only the preview and keyed profile to generate and regenerate suggestio
   hub.reject(signal.id, 2);
   expect(store.instagramSignals()).toEqual([]);
 });
+
+it('retires a suggestion when a different message arrives in the same unread episode', async () => {
+  const headers = { Origin: origin };
+  const first = inbox.inbox[0];
+  expect((await post({ ...inbox, observedAt: 60_000, inbox: [first] }, headers)).status).toBe(200);
+  await new Watcher(hub).poll();
+  const [old] = store.instagramSignals();
+  expect(old.draft).toMatchObject({ revision: 1, status: 'pending' });
+
+  const newer = { ...first, preview: 'Newer fixture message', time: 'now' };
+  expect((await post({ ...inbox, observedAt: 120_000, inbox: [newer] }, headers)).status).toBe(200);
+  await new Watcher(hub).poll();
+  const signals = store.instagramSignals();
+  expect(signals.map(signal => [signal.preview, signal.draft?.status])).toEqual([['Newer fixture message', 'pending']]);
+  expect(backend.mock.calls.at(-1)?.[0].recent).toEqual([{ direction: 'in', text: 'Newer fixture message' }]);
+  expect(() => hub.reject(old.id, 1)).toThrow();
+
+  // A generation for the retired signal that finishes late does not bring it back.
+  store.saveInstagramSuggestion(old.id, { text: 'Late reply', needs_review: false, reason: '' }, 2, 'pending');
+  expect(store.instagramSignals().map(signal => signal.id)).toEqual([signals[0].id]);
+});
