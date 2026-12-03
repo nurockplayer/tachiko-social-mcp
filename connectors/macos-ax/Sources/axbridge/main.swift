@@ -71,9 +71,8 @@ private func run(_ args: [String]) async throws {
     }
 }
 
-becomeResponsibleProcess()
-
 do {
+    try becomeResponsibleProcess()
     try await run(Array(CommandLine.arguments.dropFirst()))
 } catch {
     try writeJSON(["error": (error as? BridgeError)?.message ?? error.localizedDescription], to: .standardError)
