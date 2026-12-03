@@ -203,7 +203,13 @@ export class Store {
       ORDER BY observed_at DESC LIMIT 1
     `).get(row.key, row.rowId, row.key, row.key);
     if (prior && Number(prior.observed_at) >= observedAt) return;
-    if (!row.unread) {
+    if (row.direction === 'out') {
+      // The latest message is mine: nothing to answer, and any open suggestion is already answered.
+      if (prior?.unread) this.db.prepare(`
+        UPDATE instagram_signals SET unread = 0, observed_at = ?,
+          draft = json_set(coalesce(draft, '{}'), '$.status', 'rejected') WHERE id = ?
+      `).run(observedAt, prior.id);
+    } else if (!row.unread) {
       if (prior) this.db.prepare('UPDATE instagram_signals SET unread = 0, observed_at = ? WHERE id = ?')
         .run(observedAt, prior.id);
     } else if (prior?.unread && (prior.preview !== row.preview || prior.direction !== row.direction)) {
