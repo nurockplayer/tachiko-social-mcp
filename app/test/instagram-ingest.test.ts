@@ -229,6 +229,15 @@ it('does not suggest a reply when my own message is the latest, and retires an o
   expect((await post({ ...inbox, observedAt: 120_000, inbox: [first] }, headers)).status).toBe(200);
   await new Watcher(hub).poll();
   expect(store.instagramSignals()).toHaveLength(1);
+  expect((await post({ ...inbox, observedAt: 150_000, inbox: [{ ...first, unread: false }] }, headers)).status).toBe(200);
+  expect(store.instagramSignals()).toHaveLength(1);
   expect((await post({ ...inbox, observedAt: 180_000, inbox: [{ ...mine, unread: false }] }, headers)).status).toBe(200);
+  expect(store.instagramSignals()).toEqual([]);
+
+  // A delayed snapshot older than my reply does not bring a suggestion back.
+  const other = { ...first, rowId: 'c3f1d7a0-1b7e-4a55-9d8e-2f0c6a7b9e11' };
+  expect((await post({ ...inbox, observedAt: 300_000, inbox: [{ ...mine, rowId: other.rowId }] }, headers)).status).toBe(200);
+  expect((await post({ ...inbox, observedAt: 240_000, inbox: [other] }, headers)).status).toBe(200);
+  await new Watcher(hub).poll();
   expect(store.instagramSignals()).toEqual([]);
 });

@@ -205,10 +205,13 @@ export class Store {
     if (prior && Number(prior.observed_at) >= observedAt) return;
     if (row.direction === 'out') {
       // The latest message is mine: nothing to answer, and any open suggestion is already answered.
-      if (prior?.unread) this.db.prepare(`
+      // Record the observation even without a prior signal, so an older delayed snapshot cannot revive one.
+      if (prior) this.db.prepare(`
         UPDATE instagram_signals SET unread = 0, observed_at = ?,
           draft = json_set(coalesce(draft, '{}'), '$.status', 'rejected') WHERE id = ?
       `).run(observedAt, prior.id);
+      else this.db.prepare(`INSERT INTO instagram_signals VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '{"status":"rejected"}')`)
+        .run(randomUUID(), row.rowId, row.key, row.title, row.preview, row.direction, row.time, observedAt);
     } else if (!row.unread) {
       if (prior) this.db.prepare('UPDATE instagram_signals SET unread = 0, observed_at = ? WHERE id = ?')
         .run(observedAt, prior.id);
