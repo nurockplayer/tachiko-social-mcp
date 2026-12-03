@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApi } from '../src/api.ts';
@@ -198,46 +195,4 @@ it('uses only the preview and keyed profile to generate and regenerate suggestio
   expect(store.thread('instagram:fixture-thread').map(message => message.text)).toEqual(['Stored history']);
   hub.reject(signal.id, 2);
   expect(store.instagramSignals()).toEqual([]);
-});
-
-it('archives old preview messages and retains only confirmed history under its thread ID', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'instagram-store-'));
-  const filename = join(directory, 'fixture.sqlite');
-  try {
-    new Store(filename).close();
-    const legacy = new DatabaseSync(filename);
-    try {
-      legacy.exec(`
-        CREATE TABLE instagram_thread_keys (key TEXT, chat TEXT REFERENCES chats(id));
-        CREATE TABLE instagram_previews (chat TEXT REFERENCES chats(id), text TEXT, direction TEXT);
-        INSERT INTO chats VALUES ('instagram:title:Demo group', 'Demo group', 'instagram', 'Old inbox preview', '', 1);
-        INSERT INTO contacts (chat, profile) VALUES ('instagram:title:Demo group', 'Unverified profile');
-        INSERT INTO instagram_thread_keys VALUES ('fixture-thread', 'instagram:title:Demo group');
-        INSERT INTO messages VALUES
-          ('instagram:title:Demo group', 1, 'Fixture sender', 'Confirmed message', '', NULL, 'in', 1, 0),
-          ('instagram:title:Demo group', 2, 'Demo group', 'Old inbox preview', '', NULL, 'in', 0, 1);
-        INSERT INTO drafts VALUES ('fixture-draft', 1, 'instagram:title:Demo group', 'Old draft', 0, '', 'pending');
-      `);
-    } finally {
-      legacy.close();
-    }
-    const upgraded = new Store(filename);
-    try {
-      expect(upgraded.chats().map(chat => chat.id)).toEqual(['instagram:fixture-thread']);
-      expect(upgraded.thread('instagram:fixture-thread').map(message => message.text)).toEqual(['Confirmed message']);
-      expect(upgraded.search('Old inbox preview', undefined, 10)).toEqual([]);
-      expect(upgraded.contact('instagram:fixture-thread')?.profile).toBe('');
-      expect(upgraded.drafts()).toEqual([]);
-    } finally {
-      upgraded.close();
-    }
-    const archived = new DatabaseSync(filename);
-    try {
-      expect(archived.prepare('SELECT data FROM instagram_preview_archive').get()?.data).toContain('Old inbox preview');
-    } finally {
-      archived.close();
-    }
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
 });

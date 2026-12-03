@@ -115,49 +115,6 @@ export class Store {
         }
       });
     }
-    const oldPreviewModel = this.db.prepare(`
-      SELECT 1 FROM sqlite_schema WHERE name = 'instagram_thread_keys'
-      AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'instagram_preview_archive')
-    `).get();
-    if (oldPreviewModel) this.archiveInstagramPreviews();
-  }
-
-  private archiveInstagramPreviews() {
-    this.transaction(() => {
-      this.db.exec('CREATE TABLE instagram_preview_archive (chat TEXT PRIMARY KEY, data TEXT NOT NULL)');
-      const chats = this.db.prepare(`
-        SELECT chats.*, instagram_thread_keys.key FROM chats
-        LEFT JOIN instagram_thread_keys ON chats.id = instagram_thread_keys.chat WHERE platform = 'instagram'
-      `).all() as (Chat & { key: string | null; preview: string; time: string })[];
-      for (const chat of chats) {
-        const tables = ['contacts', 'messages', 'drafts', 'audit', 'notification_drafts', 'instagram_previews'] as const;
-        const data = Object.fromEntries(tables.map(table => [
-          table, this.db.prepare(`SELECT * FROM ${table} WHERE chat = ?`).all(chat.id),
-        ]));
-        this.db.prepare('INSERT INTO instagram_preview_archive VALUES (?, ?)')
-          .run(chat.id, JSON.stringify({ chat, ...data }));
-        for (const table of [...tables, 'instagram_thread_keys']) {
-          this.db.prepare(`DELETE FROM ${table} WHERE chat = ?`).run(chat.id);
-        }
-        this.db.prepare('DELETE FROM chats WHERE id = ?').run(chat.id);
-
-        if (!chat.key) continue;
-        const id = this.instagramChat(chat.key, chat.name);
-        const contact = data.contacts[0];
-        if (id === chat.id && contact) {
-          this.db.prepare('UPDATE contacts SET mode = ?, auto_draft = ?, profile = ? WHERE chat = ?')
-            .run(contact.mode, contact.auto_draft, contact.profile, id);
-        }
-        const messages = data.messages.filter(message => message.provisional === 0);
-        const insert = this.db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)');
-        for (const message of messages) {
-          insert.run(id, message.position, message.sender, message.text, message.time, message.date,
-            message.direction, message.read);
-        }
-        const latest = this.messages(id).at(-1);
-        if (latest) this.db.prepare('UPDATE chats SET preview = ?, time = ? WHERE id = ?').run(latest.text, latest.time, id);
-      }
-    });
   }
 
   close() {
