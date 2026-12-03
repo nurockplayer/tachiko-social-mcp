@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { Window } from 'happy-dom';
+import { JSDOM } from 'jsdom';
 import { afterEach, expect, it } from 'vitest';
 import type { InstagramSnapshot } from '../src/instagram.ts';
 
 const source = readFileSync(new URL('../../connectors/brave-instagram/selectors.js', import.meta.url), 'utf8');
 const parse = new Function(source + '\nreturn instagramSnapshot;')() as
   (document: unknown, location: URL) => InstagramSnapshot;
-const window = new Window();
+const { window } = new JSDOM();
 afterEach(() => { window.document.body.replaceChildren(); });
 
 it('parses the inbox, ignoring the notes carousel and retaining keys only when exposed', () => {
