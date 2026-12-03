@@ -4,8 +4,7 @@ const key = z.string().regex(/^[a-zA-Z0-9_-]+$/);
 const title = z.string().min(1);
 const direction = z.enum(['in', 'out']);
 const preview = z.object({
-  key: key.nullable(), title, preview: z.string(), time: z.string(), unread: z.boolean(), direction,
-  timestamp: z.iso.datetime({ offset: true }).optional(),
+  rowId: z.uuid(), key: key.nullable(), title, preview: z.string(), time: z.string(), unread: z.boolean(), direction,
 });
 const message = z.object({
   sender: title.nullable(), text: z.string().min(1), time: z.string(), direction,

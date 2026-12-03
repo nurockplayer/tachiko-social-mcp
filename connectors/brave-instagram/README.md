@@ -13,7 +13,7 @@
 5. 在 [本機收件匣](http://127.0.0.1:3419/)查看 Instagram 對話和草稿。若要讀取對話內容，由你在 Brave 開啟該對話。Instagram 可能在你開啟對話時送出已讀。草稿可複製到 Instagram 手動傳送。
    View previews and drafts in the hub. Brave shares messages from a thread you open yourself.
 
-擴充功能的主機權限限於 `https://www.instagram.com/*` 和 `http://127.0.0.1:3419/*`。快照傳到本機 hub，草稿則由 hub 設定的模型產生。首次接收收件匣時會儲存可見預覽，並為其中未讀的來訊預覽排入草稿。
+擴充功能的主機權限限於 `https://www.instagram.com/*` 和 `http://127.0.0.1:3419/*`。快照傳到本機 hub，草稿則由 hub 設定的模型產生。每次收件匣項目進入未讀狀態時，hub 會為該次未讀活動排入一份僅參考預覽的草稿。
 The two host permissions cover Instagram and the loopback hub. Draft generation uses the hub's configured backend.
 
 ## DOM structure observed
@@ -24,7 +24,8 @@ Open-thread parsing has synthetic fixture coverage.
 
 ## Limitations
 
-- Two conversations with the same display title and no visible thread key can share a stored chat until the hub sees a thread key. The hub defers keyless rows when it detects a title collision. Opening a conversation lets the hub ingest the thread by its key.
-- Two consecutive identical inbox previews are stored once when their displayed age and unread state stay the same and the DOM exposes no newer exact timestamp.
+- An unread inbox row produces one preview-only suggestion until the row is observed as read. Updates while it stays unread belong to the same signal, including identical previews. A signal describes unread activity and carries no message count.
+- Without an exposed thread ID, the extension tracks the rendered row for as long as Brave retains that DOM element. If Instagram recreates the row or the page reloads, a still-unread keyless row can produce a fresh suggestion. Keyless signals are separate from every stored chat.
+- Chat history comes from messages visible in an open `/direct/t/<id>/` thread and is stored by that ID. A preview suggestion uses only the preview and the contact profile when the row has a thread ID with a saved profile.
 
 Instagram drafts are copy-only. A future sending feature will type only into an open `/direct/t/<id>/` thread whose ID matches the intended conversation.

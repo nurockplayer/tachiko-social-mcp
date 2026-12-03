@@ -30,10 +30,12 @@ it('parses the inbox, ignoring the notes carousel and retaining keys only when e
           <time datetime="2020-01-01T10:00:00Z">3h</time></div>
       </div>
     </a>`;
-  expect(parse(window.document, new URL('https://www.instagram.com/direct/inbox/'))).toEqual({
+  const inboxUrl = new URL('https://www.instagram.com/direct/inbox/');
+  const initial = parse(window.document, inboxUrl);
+  expect(initial).toEqual({
     inbox: [
-      { key: null, title: 'Demo group', preview: 'Next rehearsal?', time: '2h', unread: true, direction: 'in' },
-      { key: 'fixture-thread', title: 'Demo duet', preview: 'Ready.', time: '3h', timestamp: '2020-01-01T10:00:00.000Z',
+      { rowId: expect.any(String), key: null, title: 'Demo group', preview: 'Next rehearsal?', time: '2h', unread: true, direction: 'in' },
+      { rowId: expect.any(String), key: 'fixture-thread', title: 'Demo duet', preview: 'Ready.', time: '3h',
         unread: false, direction: 'out' },
     ],
     thread: null,
@@ -41,6 +43,8 @@ it('parses the inbox, ignoring the notes carousel and retaining keys only when e
   window.document.querySelector('[role="button"]:not(li *, a *)')!.setAttribute('aria-current', 'true');
   const open = parse(window.document, new URL('https://www.instagram.com/direct/t/fixture-selected/'));
   expect(open.inbox[0].key).toBe('fixture-selected');
+  expect(open.inbox[0].rowId).toBe(initial.inbox[0].rowId);
+  expect(open.inbox[0].rowId).not.toBe(open.inbox[1].rowId);
 });
 
 it('parses loaded rows, preserving direction and the incoming group sender', () => {

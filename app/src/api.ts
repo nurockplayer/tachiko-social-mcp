@@ -60,6 +60,7 @@ export function createApi(hub: Hub, approvers: string[]) {
 
     if (method === 'GET' && path === '/health') return { ok: true };
     if (method === 'GET' && path === '/chats') return hub.store.chats();
+    if (method === 'GET' && path === '/instagram/signals') return hub.store.instagramSignals();
     if (method === 'GET' && path === '/drafts') {
       return hub.store.drafts(url.searchParams.get('chat') ?? undefined);
     }

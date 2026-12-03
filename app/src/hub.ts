@@ -111,6 +111,7 @@ export class Hub {
   }
 
   regenerate(id: string, revision: number) {
+    if (this.store.instagramSignal(id)) return this.generateInstagramSuggestion(id, revision);
     return this.generate(this.pending(id, revision, true).chat, { id, revision });
   }
 
@@ -131,7 +132,44 @@ export class Hub {
         this.draftingNotifications.delete(job.recordId);
       }));
     }
+    for (const { id } of this.store.pendingInstagramSignals()) {
+      drafts.push(this.generateInstagramSuggestion(id));
+    }
     await Promise.all(drafts);
+  }
+
+  private checkInstagramSuggestion(id: string, revision: number, allowFailed = false) {
+    const draft = this.store.instagramSignal(id)!.draft;
+    if (!draft || draft.revision !== revision) throw new HubError(409, 'Draft revision is stale');
+    if (draft.status !== 'pending' && !(allowFailed && draft.status === 'failed')) {
+      throw new HubError(409, 'Draft is no longer pending');
+    }
+    return draft;
+  }
+
+  private generateInstagramSuggestion(id: string, revision?: number) {
+    return this.drafting.run(async () => {
+      const signal = this.store.instagramSignal(id)!;
+      if (revision === undefined && signal.draft) return;
+      if (revision !== undefined) this.checkInstagramSuggestion(id, revision, true);
+      const contact = signal.threadKey ? this.store.contact('instagram:' + signal.threadKey) : undefined;
+      const next = (revision ?? 0) + 1;
+      if (contact?.mode === 'ignore' || (revision === undefined && contact?.auto_draft === false)) {
+        return this.store.saveInstagramSuggestion(id, { text: '', needs_review: false, reason: '' }, next, 'rejected');
+      }
+      let status: 'pending' | 'failed' = 'pending';
+      let result: DraftResult;
+      try {
+        result = await this.backend({
+          profile: contact?.profile ?? '', recent: [{ direction: signal.direction, text: signal.preview }], examples: [],
+        });
+      } catch (error) {
+        status = 'failed';
+        result = { text: '', needs_review: true, reason: error instanceof Error ? error.message : 'Draft backend failed' };
+      }
+      if (revision !== undefined) this.checkInstagramSuggestion(id, revision, true);
+      return this.store.saveInstagramSuggestion(id, result, next, status);
+    });
   }
 
   private generate(chat: string, prior?: Revision, observed?: NotificationDraft) {
@@ -187,6 +225,10 @@ export class Hub {
   }
 
   reject(id: string, revision: number) {
+    if (this.store.instagramSignal(id)) {
+      const draft = this.checkInstagramSuggestion(id, revision);
+      return this.store.saveInstagramSuggestion(id, draft, revision, 'rejected');
+    }
     return this.store.setStatus(this.pending(id, revision), 'rejected');
   }
 

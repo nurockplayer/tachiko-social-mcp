@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApi } from '../src/api.ts';
 import { FakeConnector } from '../src/connector.ts';
@@ -16,7 +20,7 @@ const origin = 'chrome-extension://' + digest.slice(0, 32).replace(/./g, digit =
 const path = '/api/ingest/instagram';
 const inbox: InstagramSnapshot = {
   observedAt: 60_000,
-  inbox: [{ key: null, title: 'Demo group', preview: 'First fixture', time: '1m', unread: true, direction: 'in' }],
+  inbox: [{ rowId: '4b0873e2-28ab-4042-8ad9-a4dc974b6705', key: null, title: 'Demo group', preview: 'First fixture', time: '1m', unread: true, direction: 'in' }],
   thread: null,
 };
 let store: Store;
@@ -69,37 +73,40 @@ it('requires the manifest origin, the loopback Host, and a valid snapshot', asyn
   expect(store.chats()).toEqual([]);
 });
 
-it('dedupes an inbox preview and its loaded message, then drafts once per new inbound turn', async () => {
+it('stores and drafts from open threads under their IDs, independently of inbox signals', async () => {
   const headers = { Origin: origin };
   const since = store.notificationSince();
   expect((await post(inbox, headers)).status).toBe(200);
-  expect((await post({ ...inbox, observedAt: 120_000, inbox: [{ ...inbox.inbox[0], time: '2m' }] }, headers))
-    .status).toBe(200);
   const open: InstagramSnapshot = { observedAt: 180_000, inbox: [], thread: {
     key: 'fixture-thread', title: 'Demo group', messages: [
-      { sender: 'Fixture A', text: 'First fixture', time: '', direction: 'in' },
+      { sender: null, text: 'First fixture', time: '', direction: 'in' },
       { sender: null, text: 'Fixture answer', time: '', direction: 'out' },
     ],
   } };
   expect((await post(open, headers)).status).toBe(200);
+  expect((await post({ ...open, thread: { ...open.thread!, key: 'other-thread' } }, headers)).status).toBe(200);
+  open.thread!.title = 'Renamed group';
   open.thread!.messages.push(
     { sender: 'Fixture B', text: 'Second fixture', time: '', direction: 'in' },
     { sender: 'Fixture B', text: 'Second fixture', time: '', direction: 'in' },
   );
   expect((await post(open, headers)).status).toBe(200);
   expect((await post(open, headers)).status).toBe(200);
-  expect((await post(inbox, headers)).status).toBe(200);
   await new Watcher(hub).poll();
 
-  const id = 'instagram:title:Demo group';
-  expect(store.chats()).toEqual([expect.objectContaining({ id, platform: 'instagram', mode: 'suggest' })]);
+  const id = 'instagram:fixture-thread';
+  expect(store.chats().map(chat => chat.id).sort()).toEqual([id, 'instagram:other-thread']);
+  expect(store.chat(id)?.name).toBe('Renamed group');
   expect(store.thread(id).map(({ direction, text }) => [direction, text])).toEqual([
     ['in', 'First fixture'], ['out', 'Fixture answer'], ['in', 'Second fixture'], ['in', 'Second fixture'],
   ]);
-  expect(store.drafts(id).map(draft => draft.status)).toEqual(['pending', 'pending', 'pending']);
+  expect(store.thread('instagram:other-thread')).toHaveLength(2);
+  expect(store.drafts(id)).toHaveLength(2);
+  expect(store.instagramSignals()).toHaveLength(1);
   expect(backend.mock.calls.map(([context]) => context.recent.map(turn => turn.text))).toEqual([
-    ['First fixture'], ['First fixture', 'Fixture answer', 'Second fixture'],
+    ['First fixture', 'Fixture answer', 'Second fixture'],
     ['First fixture', 'Fixture answer', 'Second fixture', 'Second fixture'],
+    ['First fixture'],
   ]);
   expect(store.notificationSince()).toBe(since);
 
@@ -128,39 +135,109 @@ it('keeps newer stored messages after an overlapping older thread window', async
   expect(store.notificationDrafts()).toEqual([]);
 });
 
-it('defers same-title keyless rows and keeps their keyed previews and drafts separate', async () => {
+it('keeps same-title keyless signals separate and creates one suggestion per unread episode', async () => {
   const headers = { Origin: origin };
   const first = inbox.inbox[0];
-  const second = { ...first, preview: 'A different fixture' };
-  expect((await post({ ...inbox, inbox: [first, second] }, headers)).status).toBe(200);
-  expect((await post({ ...inbox, observedAt: 120_000 }, headers)).status).toBe(200);
-  expect(store.chats()).toEqual([]);
-
-  expect((await post({ ...inbox, observedAt: 180_000, inbox: [
-    { ...first, key: 'fixture-one' }, second,
-  ] }, headers)).status).toBe(200);
-  expect((await post({ ...inbox, observedAt: 240_000, inbox: [
-    { ...second, key: 'fixture-two' },
-  ] }, headers)).status).toBe(200);
-  await new Watcher(hub).poll();
-  expect(store.chats().map(chat => chat.id).sort()).toEqual(['instagram:fixture-one', 'instagram:fixture-two']);
-  expect(store.thread('instagram:fixture-one').map(message => message.text)).toEqual([first.preview]);
-  expect(store.thread('instagram:fixture-two').map(message => message.text)).toEqual([second.preview]);
-  expect(backend.mock.calls.map(([context]) => context.recent.map(turn => turn.text)))
-    .toEqual([[first.preview], [second.preview]]);
-});
-
-it('stores consecutive identical inbox messages when the displayed age resets', async () => {
-  const headers = { Origin: origin };
-  const row = inbox.inbox[0];
-  const first = { ...inbox, inbox: [{ ...row, time: 'now' }] };
-  const ageTick = { ...inbox, observedAt: 120_000 };
-  const second = { ...first, observedAt: 180_000 };
-  for (const snapshot of [first, ageTick, first, second, second]) {
-    expect((await post(snapshot, headers)).status).toBe(200);
+  const second = { ...first, rowId: 'a17ddf5d-072a-4b88-ad04-a7daf5cf34ca', preview: 'A different fixture' };
+  const snapshots = [
+    [first], [first], [{ ...first, preview: 'Latest fixture in episode', time: 'now' }],
+    [second], [{ ...first, unread: false }], [first], [first],
+  ];
+  for (const [index, rows] of snapshots.entries()) {
+    expect((await post({ ...inbox, observedAt: 60_000 * (index + 1), inbox: rows }, headers)).status).toBe(200);
   }
   await new Watcher(hub).poll();
-  const id = 'instagram:title:Demo group';
-  expect(store.thread(id).map(message => message.text)).toEqual([row.preview, row.preview]);
-  expect(store.drafts(id)).toHaveLength(2);
+
+  expect(store.chats()).toEqual([]);
+  expect(store.search('fixture', undefined, 10)).toEqual([]);
+  const signals = await (await fetch(base + '/instagram/signals')).json() as ReturnType<Store['instagramSignals']>;
+  expect(signals.map(signal => [signal.threadKey, signal.preview, signal.draft?.status])).toEqual([
+    [null, first.preview, 'pending'], [null, second.preview, 'pending'], [null, 'Latest fixture in episode', 'pending'],
+  ]);
+  expect(backend.mock.calls.map(([context]) => context)).toEqual([
+    { profile: '', recent: [{ direction: 'in', text: 'Latest fixture in episode' }], examples: [] },
+    { profile: '', recent: [{ direction: 'in', text: second.preview }], examples: [] },
+    { profile: '', recent: [{ direction: 'in', text: first.preview }], examples: [] },
+  ]);
+
+  const ui = new JSDOM(await (await fetch(base)).text(), { url: base, runScripts: 'outside-only' });
+  try {
+    ui.window.fetch = (path, options) => fetch(new URL(String(path), base), options);
+    ui.window.eval(await (await fetch(base + '/app.js')).text());
+    const document = ui.window.document;
+    await vi.waitFor(() => expect(document.querySelectorAll('#chats li')).toHaveLength(3));
+    document.querySelector<HTMLElement>('#chats li')!.click();
+    expect(document.querySelector('#thread')?.textContent).toContain('草稿只參考收件匣預覽');
+    expect(document.querySelector<HTMLTextAreaElement>('#draft textarea')?.value).toBe('Fixture reply');
+    expect(document.querySelector('#draft .primary')?.textContent).toBe('複製');
+  } finally {
+    ui.window.close();
+  }
+});
+
+it('uses only the preview and keyed profile to generate and regenerate suggestions', async () => {
+  const headers = { Origin: origin };
+  const thread = { key: 'fixture-thread', title: 'Demo group', messages: [
+    { sender: 'Fixture sender', text: 'Stored history', time: '', direction: 'in' as const },
+  ] };
+  expect((await post({ ...inbox, inbox: [], thread }, headers)).status).toBe(200);
+  hub.setContact('instagram:fixture-thread', { profile: 'Use a formal tone' });
+  const row = { ...inbox.inbox[0], key: thread.key };
+  expect((await post({ ...inbox, inbox: [row] }, headers)).status).toBe(200);
+  expect((await post({ ...inbox, observedAt: 120_000, inbox: [{
+    ...row, rowId: 'a17ddf5d-072a-4b88-ad04-a7daf5cf34ca',
+  }] }, headers)).status).toBe(200);
+  await new Watcher(hub).poll();
+  const [signal] = store.instagramSignals();
+  expect(store.instagramSignals()).toHaveLength(1);
+  const draft = await hub.regenerate(signal.id, 1);
+  expect(draft).toMatchObject({ revision: 2, status: 'pending' });
+  expect(backend.mock.calls.map(([context]) => context)).toEqual(Array(2).fill({
+    profile: 'Use a formal tone', recent: [{ direction: 'in', text: row.preview }], examples: [],
+  }));
+  expect(store.thread('instagram:fixture-thread').map(message => message.text)).toEqual(['Stored history']);
+  hub.reject(signal.id, 2);
+  expect(store.instagramSignals()).toEqual([]);
+});
+
+it('archives old preview messages and retains only confirmed history under its thread ID', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'instagram-store-'));
+  const filename = join(directory, 'fixture.sqlite');
+  try {
+    new Store(filename).close();
+    const legacy = new DatabaseSync(filename);
+    try {
+      legacy.exec(`
+        CREATE TABLE instagram_thread_keys (key TEXT, chat TEXT REFERENCES chats(id));
+        CREATE TABLE instagram_previews (chat TEXT REFERENCES chats(id), text TEXT, direction TEXT);
+        INSERT INTO chats VALUES ('instagram:title:Demo group', 'Demo group', 'instagram', 'Old inbox preview', '', 1);
+        INSERT INTO contacts (chat, profile) VALUES ('instagram:title:Demo group', 'Unverified profile');
+        INSERT INTO instagram_thread_keys VALUES ('fixture-thread', 'instagram:title:Demo group');
+        INSERT INTO messages VALUES
+          ('instagram:title:Demo group', 1, 'Fixture sender', 'Confirmed message', '', NULL, 'in', 1, 0),
+          ('instagram:title:Demo group', 2, 'Demo group', 'Old inbox preview', '', NULL, 'in', 0, 1);
+        INSERT INTO drafts VALUES ('fixture-draft', 1, 'instagram:title:Demo group', 'Old draft', 0, '', 'pending');
+      `);
+    } finally {
+      legacy.close();
+    }
+    const upgraded = new Store(filename);
+    try {
+      expect(upgraded.chats().map(chat => chat.id)).toEqual(['instagram:fixture-thread']);
+      expect(upgraded.thread('instagram:fixture-thread').map(message => message.text)).toEqual(['Confirmed message']);
+      expect(upgraded.search('Old inbox preview', undefined, 10)).toEqual([]);
+      expect(upgraded.contact('instagram:fixture-thread')?.profile).toBe('');
+      expect(upgraded.drafts()).toEqual([]);
+    } finally {
+      upgraded.close();
+    }
+    const archived = new DatabaseSync(filename);
+    try {
+      expect(archived.prepare('SELECT data FROM instagram_preview_archive').get()?.data).toContain('Old inbox preview');
+    } finally {
+      archived.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

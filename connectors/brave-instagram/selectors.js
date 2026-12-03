@@ -19,6 +19,7 @@ const instagramSelectors = {
 
 const instagramThreadKey = path => /^\/direct\/t\/([^/?#]+)\/?$/.exec(path)?.[1] ?? null;
 const instagramText = node => (node?.innerText ?? node?.textContent ?? '').trim();
+const instagramRowIds = new WeakMap();
 
 function instagramSnapshot(document, location) {
   const s = instagramSelectors;
@@ -41,13 +42,12 @@ function instagramSnapshot(document, location) {
     const self = /^(?:You|你|您|あなた)\s*[:：]\s*/i.exec(rawPreview);
     const timeNode = row.querySelector(s.inboxTime);
     const time = instagramText(timeNode);
-    const datetime = timeNode?.getAttribute('datetime');
-    const timestamp = datetime ? Date.parse(datetime) : NaN;
     const titleLine = titleNode.closest(s.inboxTitleText).parentElement.parentElement;
     const unread = Boolean(titleLine.querySelector(s.unread));
-    inbox.push({ key: threadKey, title, preview: self ? rawPreview.slice(self[0].length) : rawPreview,
-      time, unread, direction: self ? 'out' : 'in',
-      ...(Number.isFinite(timestamp) && { timestamp: new Date(timestamp).toISOString() }) });
+    const rowId = instagramRowIds.get(row) ?? crypto.randomUUID();
+    instagramRowIds.set(row, rowId);
+    inbox.push({ rowId, key: threadKey, title, preview: self ? rawPreview.slice(self[0].length) : rawPreview,
+      time, unread, direction: self ? 'out' : 'in' });
     if ((threadKey && threadKey === key) || selected) selectedTitle = title;
   }
 

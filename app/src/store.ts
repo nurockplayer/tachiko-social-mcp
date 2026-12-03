@@ -19,9 +19,11 @@ type StoredMessage = Omit<Message, 'read'> & { read: number; provisional: number
 export type NotificationDraft = { recordId: number; chat: string; context: DraftContext };
 type InstagramContext = (chat: string, through?: number) => DraftContext;
 type InstagramPreview = InstagramSnapshot['inbox'][number];
-type PreviewObservation = Pick<InstagramPreview, 'time' | 'timestamp' | 'unread'> & {
-  observedAt: number;
-  occurrences: number;
+type InstagramSuggestion = DraftResult & { id: string; revision: number; status: 'pending' | 'failed' | 'rejected' };
+type InstagramSignal = Pick<InstagramPreview, 'preview' | 'direction' | 'time' | 'title'> & {
+  id: string;
+  threadKey: string | null;
+  draft: InstagramSuggestion | null;
 };
 
 function messageKey(message: Message | StoredMessage) {
@@ -44,35 +46,6 @@ function counts(messages: (Message | StoredMessage)[]) {
     keys.set(key, (keys.get(key) ?? 0) + 1);
   }
   return keys;
-}
-
-function matchesInstagramPreview(preview: Message | StoredMessage, message: Message | StoredMessage) {
-  return preview.direction === message.direction &&
-    (preview.text === message.text || preview.text === `${message.sender}: ${message.text}`);
-}
-
-function instagramAge(time: string) {
-  if (/^(?:now|just now|剛剛|刚刚|たった今)$/i.test(time)) return 0;
-  const match = /^(\d+)\s*([^\s]+?)(?:\s+ago|前)?$/i.exec(time);
-  if (!match) return;
-  const units = [
-    [1, /^(?:s|secs?|seconds?|秒)$/i],
-    [60, /^(?:m|mins?|minutes?|分|分鐘|分钟)$/i],
-    [3600, /^(?:h|hrs?|hours?|時間|小時|小时)$/i],
-    [86400, /^(?:d|days?|日|天)$/i],
-    [604800, /^(?:w|wks?|weeks?|週間|週|周)$/i],
-    [2592000, /^(?:mo|months?|か月|個月|个月)$/i],
-    [31536000, /^(?:y|yrs?|years?|年)$/i],
-  ] as const;
-  const unit = units.find(([, pattern]) => pattern.test(match[2]));
-  if (unit) return Number(match[1]) * unit[0];
-}
-
-function instagramPreviewRenewed(prior: PreviewObservation, row: InstagramPreview) {
-  if (prior.timestamp && row.timestamp) return Date.parse(row.timestamp) > Date.parse(prior.timestamp);
-  const before = instagramAge(prior.time);
-  const after = instagramAge(row.time);
-  return (before !== undefined && after !== undefined && after < before) || (row.unread && !prior.unread);
 }
 
 export class Store {
@@ -115,19 +88,14 @@ export class Store {
         record_id INTEGER PRIMARY KEY REFERENCES notification_records(record_id),
         chat TEXT NOT NULL REFERENCES chats(id), context TEXT NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS instagram_thread_keys (
-        key TEXT PRIMARY KEY, chat TEXT NOT NULL UNIQUE REFERENCES chats(id)
+      CREATE TABLE IF NOT EXISTS instagram_signals (
+        id TEXT PRIMARY KEY, row_id TEXT NOT NULL, thread_key TEXT,
+        title TEXT NOT NULL, preview TEXT NOT NULL, direction TEXT NOT NULL, time TEXT NOT NULL,
+        observed_at INTEGER NOT NULL, unread INTEGER NOT NULL, draft TEXT
       );
-      CREATE TABLE IF NOT EXISTS instagram_previews (
-        chat TEXT PRIMARY KEY REFERENCES chats(id), text TEXT NOT NULL, direction TEXT NOT NULL, observation TEXT
-      );
-      CREATE TABLE IF NOT EXISTS instagram_ambiguous_titles (
-        title TEXT PRIMARY KEY
-      );
+      CREATE INDEX IF NOT EXISTS instagram_signal_row ON instagram_signals(row_id);
+      CREATE INDEX IF NOT EXISTS instagram_signal_thread ON instagram_signals(thread_key);
     `);
-    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('instagram_previews') WHERE name = 'observation'").get()) {
-      this.db.exec('ALTER TABLE instagram_previews ADD COLUMN observation TEXT');
-    }
     if (!this.db.prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'id'").get()) {
       this.transaction(() => {
         this.db.exec(`
@@ -147,6 +115,49 @@ export class Store {
         }
       });
     }
+    const oldPreviewModel = this.db.prepare(`
+      SELECT 1 FROM sqlite_schema WHERE name = 'instagram_thread_keys'
+      AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'instagram_preview_archive')
+    `).get();
+    if (oldPreviewModel) this.archiveInstagramPreviews();
+  }
+
+  private archiveInstagramPreviews() {
+    this.transaction(() => {
+      this.db.exec('CREATE TABLE instagram_preview_archive (chat TEXT PRIMARY KEY, data TEXT NOT NULL)');
+      const chats = this.db.prepare(`
+        SELECT chats.*, instagram_thread_keys.key FROM chats
+        LEFT JOIN instagram_thread_keys ON chats.id = instagram_thread_keys.chat WHERE platform = 'instagram'
+      `).all() as (Chat & { key: string | null; preview: string; time: string })[];
+      for (const chat of chats) {
+        const tables = ['contacts', 'messages', 'drafts', 'audit', 'notification_drafts', 'instagram_previews'] as const;
+        const data = Object.fromEntries(tables.map(table => [
+          table, this.db.prepare(`SELECT * FROM ${table} WHERE chat = ?`).all(chat.id),
+        ]));
+        this.db.prepare('INSERT INTO instagram_preview_archive VALUES (?, ?)')
+          .run(chat.id, JSON.stringify({ chat, ...data }));
+        for (const table of [...tables, 'instagram_thread_keys']) {
+          this.db.prepare(`DELETE FROM ${table} WHERE chat = ?`).run(chat.id);
+        }
+        this.db.prepare('DELETE FROM chats WHERE id = ?').run(chat.id);
+
+        if (!chat.key) continue;
+        const id = this.instagramChat(chat.key, chat.name);
+        const contact = data.contacts[0];
+        if (id === chat.id && contact) {
+          this.db.prepare('UPDATE contacts SET mode = ?, auto_draft = ?, profile = ? WHERE chat = ?')
+            .run(contact.mode, contact.auto_draft, contact.profile, id);
+        }
+        const messages = data.messages.filter(message => message.provisional === 0);
+        const insert = this.db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)');
+        for (const message of messages) {
+          insert.run(id, message.position, message.sender, message.text, message.time, message.date,
+            message.direction, message.read);
+        }
+        const latest = this.messages(id).at(-1);
+        if (latest) this.db.prepare('UPDATE chats SET preview = ?, time = ? WHERE id = ?').run(latest.text, latest.time, id);
+      }
+    });
   }
 
   close() {
@@ -208,25 +219,15 @@ export class Store {
     });
   }
 
-  private instagramChat(title: string | null, key: string | null, ambiguous: boolean) {
-    const fallback = 'instagram:title:' + title;
-    const linked = key && this.db.prepare('SELECT chat FROM instagram_thread_keys WHERE key = ?').get(key);
-    const names = title && !ambiguous ? this.db.prepare(`
-      SELECT id FROM chats WHERE platform = 'instagram' AND name = ? LIMIT 2
-    `).all(title) : [];
-    const unlinked = names.length === 1 && names[0].id === fallback &&
-      !this.db.prepare('SELECT 1 FROM instagram_thread_keys WHERE chat = ?').get(fallback);
-    const id = linked ? String(linked.chat) : key && !unlinked ? 'instagram:' + key :
-      !key && names.length === 1 ? String(names[0].id) : fallback;
-    const prior = this.chat(id);
-    const name = title ?? prior?.name ?? 'Instagram thread';
+  private instagramChat(key: string, title: string | null) {
+    const id = 'instagram:' + key;
+    const name = title ?? this.chat(id)?.name ?? 'Instagram thread';
     this.db.prepare(`
       INSERT INTO chats VALUES (?, ?, 'instagram', '', '', 0)
       ON CONFLICT(id) DO UPDATE SET name = excluded.name
     `).run(id, name);
     this.db.prepare("INSERT OR IGNORE INTO contacts (chat, mode) VALUES (?, 'suggest')").run(id);
-    if (key && !linked) this.db.prepare('INSERT INTO instagram_thread_keys VALUES (?, ?)').run(key, id);
-    return { id, name, existed: Boolean(prior) };
+    return id;
   }
 
   private queueInstagramDraft(chat: string, context: DraftContext) {
@@ -234,89 +235,73 @@ export class Store {
     const next = this.db.prepare('SELECT min(0, coalesce(min(record_id), 0)) - 1 AS id FROM notification_records').get()!;
     this.db.prepare('INSERT INTO notification_records (record_id, delivered_at) VALUES (?, ?)')
       .run(next.id, Date.now() / 1000);
-    this.db.prepare('INSERT INTO notification_drafts VALUES (?, ?, ?)').run(next.id, chat, JSON.stringify(context));
+    this.db.prepare('INSERT INTO notification_drafts VALUES (?, ?, ?)')
+      .run(next.id, chat, JSON.stringify(context));
   }
 
-  private observeInstagramPreview(id: string, row: InstagramPreview, observedAt: number, existed: boolean,
-    context: InstagramContext) {
-    const prior = this.db.prepare('SELECT text, direction, observation FROM instagram_previews WHERE chat = ?')
-      .get(id);
-    const observation = prior?.observation ? JSON.parse(String(prior.observation)) as PreviewObservation : undefined;
-    if (observation && observedAt <= observation.observedAt) return;
-    this.db.prepare('UPDATE chats SET preview = ?, time = ?, unread = ? WHERE id = ?')
-      .run(row.preview, row.time, Number(row.unread), id);
-    if (!row.preview) return;
-
-    const same = prior?.text === row.preview && prior.direction === row.direction;
-    // Identical observations count once. See connectors/brave-instagram/README.md#limitations.
-    const renewed = same && observation && instagramPreviewRenewed(observation, row);
-    let occurrences = observation?.occurrences ?? 0;
-    if (!same || renewed || !observation) {
-      const preview: Message = {
-        sender: row.direction === 'out' ? 'self' : row.title, text: row.preview, direction: row.direction,
-        time: row.time, date: null, read: !row.unread,
-      };
-      const messages = this.messages(id);
-      const latest = messages.at(-1);
-      const current = messages.filter(message => matchesInstagramPreview(preview, message)).length;
-      const alreadyStored = latest && matchesInstagramPreview(preview, latest) &&
-        (!renewed || current > occurrences || row.timestamp === latest.time);
-      occurrences = current;
-      if ((!same || renewed) && !alreadyStored) {
-        this.append(id, preview, true);
-        occurrences++;
-        if (row.direction === 'in' && (existed || row.unread)) this.queueInstagramDraft(id, context(id));
-      }
+  private observeInstagramSignal(row: InstagramPreview, observedAt: number) {
+    const prior = this.db.prepare(`
+      SELECT id, unread, observed_at FROM instagram_signals
+      WHERE thread_key = ? OR (row_id = ? AND (thread_key IS NULL OR ? IS NULL OR thread_key = ?))
+      ORDER BY observed_at DESC LIMIT 1
+    `).get(row.key, row.rowId, row.key, row.key);
+    if (prior && Number(prior.observed_at) >= observedAt) return;
+    if (!row.unread) {
+      if (prior) this.db.prepare('UPDATE instagram_signals SET unread = 0, observed_at = ? WHERE id = ?')
+        .run(observedAt, prior.id);
+    } else if (prior?.unread) {
+      this.db.prepare(`
+        UPDATE instagram_signals SET observed_at = ?, row_id = ?,
+          thread_key = coalesce(?, thread_key), title = ?, preview = ?, direction = ?, time = ?
+        WHERE id = ?
+      `).run(observedAt, row.rowId, row.key,
+        row.title, row.preview, row.direction, row.time, prior.id);
+    } else {
+      this.db.prepare('INSERT INTO instagram_signals VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL)')
+        .run(randomUUID(), row.rowId, row.key, row.title, row.preview, row.direction, row.time, observedAt);
     }
-    this.db.prepare(`
-      INSERT INTO instagram_previews VALUES (?, ?, ?, ?)
-      ON CONFLICT(chat) DO UPDATE SET text = excluded.text, direction = excluded.direction,
-        observation = excluded.observation
-    `).run(id, row.preview, row.direction, JSON.stringify({
-      observedAt, time: row.time, timestamp: row.timestamp, unread: row.unread, occurrences,
-    }));
   }
 
   ingestInstagram({ inbox, thread, observedAt }: InstagramSnapshot, context: InstagramContext) {
     this.transaction(() => {
-      const seenTitles = new Set<string>();
-      for (const row of inbox) {
-        if (seenTitles.has(row.title)) {
-          this.db.prepare('INSERT OR IGNORE INTO instagram_ambiguous_titles VALUES (?)').run(row.title);
-        }
-        seenTitles.add(row.title);
-      }
-      const ambiguous = (title: string | null) => Boolean(title && this.db.prepare(`
-        SELECT 1 FROM instagram_ambiguous_titles WHERE title = ?
-        UNION ALL
-        SELECT 1 FROM chats WHERE platform = 'instagram' AND name = ? GROUP BY name HAVING count(*) > 1
-        LIMIT 1
-      `).get(title, title));
-      const matchingRows = inbox.filter(row => !row.key && thread?.title === row.title);
-      let openChat: string | undefined;
-      for (const row of inbox) {
-        // Keyless rows can share a chat by title. See connectors/brave-instagram/README.md#limitations.
-        const collision = ambiguous(row.title);
-        if (collision && !row.key) continue;
-        const key = row.key ?? (matchingRows.length === 1 && matchingRows[0] === row ? thread!.key : null);
-        const { id, existed } = this.instagramChat(row.title, key, collision);
-        if (key && key === thread?.key) openChat = id;
-        this.observeInstagramPreview(id, row, observedAt, existed, context);
-      }
+      for (const row of inbox) this.observeInstagramSignal(row, observedAt);
       if (!thread) return;
-      const { id, name } = openChat
-        ? this.chat(openChat)! : this.instagramChat(thread.title, thread.key, ambiguous(thread.title));
+      const id = this.instagramChat(thread.key, thread.title);
       const messages = thread.messages.map(message => ({
-        ...message, sender: message.direction === 'out' ? 'self' : message.sender ?? name,
+        ...message, sender: message.direction === 'out' ? 'self' : message.sender ?? 'Instagram sender',
         date: null, read: true,
       }));
-      this.mergeThread(id, messages, context);
-      const latest = messages.at(-1);
-      if (!openChat && latest) {
-        this.db.prepare('UPDATE chats SET preview = ?, time = ?, unread = 0 WHERE id = ?')
-          .run(latest.text, latest.time, id);
-      }
+      this.mergeInstagramThread(id, messages, context);
     });
+  }
+
+  private instagramSignalRow(row: Record<string, unknown>) {
+    return { ...row, draft: row.draft && JSON.parse(String(row.draft)) } as InstagramSignal;
+  }
+
+  instagramSignal(id: string) {
+    const row = this.db.prepare(`
+      SELECT id, thread_key AS threadKey, title, preview, direction, time, draft
+      FROM instagram_signals WHERE id = ?
+    `).get(id);
+    return row && this.instagramSignalRow(row);
+  }
+
+  instagramSignals() {
+    return this.db.prepare(`
+      SELECT id, thread_key AS threadKey, title, preview, direction, time, draft FROM instagram_signals
+      WHERE json_extract(draft, '$.status') IS NOT 'rejected' ORDER BY rowid DESC
+    `).all().map(row => this.instagramSignalRow(row));
+  }
+
+  pendingInstagramSignals() {
+    return this.db.prepare('SELECT id FROM instagram_signals WHERE draft IS NULL ORDER BY rowid').all() as { id: string }[];
+  }
+
+  saveInstagramSuggestion(id: string, result: DraftResult, revision: number, status: InstagramSuggestion['status']) {
+    const draft = { ...result, id, revision, status };
+    this.db.prepare('UPDATE instagram_signals SET draft = ? WHERE id = ?').run(JSON.stringify(draft), id);
+    return draft;
   }
 
   notificationDrafts(): NotificationDraft[] {
@@ -393,76 +378,68 @@ export class Store {
     this.transaction(() => this.mergeThread(chat, visible));
   }
 
-  private mergeThread(chat: string, visible: Message[], instagram?: InstagramContext) {
+  private mergeThread(chat: string, visible: Message[]) {
     if (visible.length === 0) return;
     const stored = this.messages(chat);
     const known = stored.filter(message => !message.provisional);
     const previews = stored.filter(message => message.provisional);
     const seen = counts(known);
-    const knownKeys = instagram ? known.map(messageKey) : [];
-    const visibleRows = visible.map(message => ({ ...message, provisional: 0 }));
-    const sequence: (StoredMessage | typeof visibleRows[number])[] = [];
-
-    // Match newly visible messages to the most recent provisional entries.
-    let nextKnown = 0;
-    let nextVisible = 0;
-    const matchedPreviews = new Set<number>();
-    const entries = [...visible.entries()];
-    for (const [position, message] of instagram ? entries : entries.reverse()) {
+    const inThread = counts(visible);
+    for (const message of visible.toReversed()) {
       const key = messageKey(message);
-      if (instagram) {
-        const overlap = knownKeys.indexOf(key, nextKnown);
-        if (overlap !== -1) {
-          sequence.push(...known.slice(nextKnown, overlap), ...visibleRows.slice(nextVisible, position + 1));
-          nextKnown = overlap + 1;
-          nextVisible = position + 1;
-          continue;
-        }
-      } else {
-        const occurrences = seen.get(key) ?? 0;
-        if (occurrences) {
-          seen.set(key, occurrences - 1);
-          continue;
-        }
+      const occurrences = seen.get(key) ?? 0;
+      if (occurrences) {
+        seen.set(key, occurrences - 1);
+        continue;
       }
-      const index = previews.findLastIndex(preview => instagram ? matchesInstagramPreview(preview, message) :
+      const index = previews.findLastIndex(preview =>
         preview.direction === message.direction && preview.text === message.text &&
         (preview.direction === 'out' || lineMinute(preview.time) === lineMinute(message.time)));
-      if (index !== -1) {
-        previews.splice(index, 1);
-        if (instagram) matchedPreviews.add(position);
+      if (index !== -1) previews.splice(index, 1);
+    }
+    // LINE supplies no IDs. Keep multiplicity for identical rows in the visible thread.
+    const older = known.toReversed().filter(message => {
+      const key = messageKey(message);
+      const occurrences = inThread.get(key) ?? 0;
+      inThread.set(key, Math.max(0, occurrences - 1));
+      return occurrences === 0;
+    }).reverse();
+    this.replaceThread(chat, [...older, ...visible.map(message => ({ ...message, provisional: 0 })), ...previews]);
+  }
+
+  private mergeInstagramThread(chat: string, visible: Message[], context: InstagramContext) {
+    if (!visible.length) return;
+    const known = this.messages(chat);
+    const knownKeys = known.map(messageKey);
+    const visibleRows = visible.map(message => ({ ...message, provisional: 0 }));
+    const sequence: (StoredMessage | typeof visibleRows[number])[] = [];
+    let nextKnown = 0;
+    let nextVisible = 0;
+    for (const [position, message] of visible.entries()) {
+      const overlap = knownKeys.indexOf(messageKey(message), nextKnown);
+      if (overlap === -1) continue;
+      sequence.push(...known.slice(nextKnown, overlap), ...visibleRows.slice(nextVisible, position + 1));
+      nextKnown = overlap + 1;
+      nextVisible = position + 1;
+    }
+    const prefix = [...sequence, ...known.slice(nextKnown)];
+    const merged = [...prefix, ...visibleRows.slice(nextVisible)];
+    this.replaceThread(chat, merged);
+    const latest = merged.at(-1)!;
+    this.db.prepare('UPDATE chats SET preview = ?, time = ? WHERE id = ?').run(latest.text, latest.time, chat);
+    for (let index = nextVisible; nextVisible > 0 && index < visible.length; index++) {
+      if (visible[index].direction === 'in') {
+        this.queueInstagramDraft(chat, context(chat, prefix.length + index - nextVisible + 1));
       }
     }
+  }
 
-    if (instagram) {
-      sequence.push(...known.slice(nextKnown));
-    } else {
-      // LINE supplies no IDs. Keep multiplicity for identical rows in the visible thread.
-      const inThread = counts(visible);
-      const older = known.toReversed().filter(message => {
-        const key = messageKey(message);
-        const occurrences = inThread.get(key) ?? 0;
-        inThread.set(key, Math.max(0, occurrences - 1));
-        return occurrences === 0;
-      }).reverse();
-      sequence.push(...older);
-    }
-    const tailOffset = sequence.length - nextVisible;
-    sequence.push(...visibleRows.slice(nextVisible), ...previews);
-
+  private replaceThread(chat: string, sequence: (StoredMessage | (Message & { provisional: number }))[]) {
     this.db.prepare('DELETE FROM messages WHERE chat = ?').run(chat);
     const insert = this.db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
     for (const [index, message] of sequence.entries()) {
       insert.run(chat, index + 1, message.sender, message.text, message.time, message.date,
         message.direction, Number(message.read), message.provisional);
-    }
-    if (instagram) {
-      const anchor = nextVisible > 0 ? nextVisible - 1 : Math.max(-1, ...matchedPreviews);
-      for (let index = anchor + 1; anchor >= 0 && index < visible.length; index++) {
-        if (visible[index].direction === 'in' && !matchedPreviews.has(index)) {
-          this.queueInstagramDraft(chat, instagram(chat, tailOffset + index + 1));
-        }
-      }
     }
   }
 
