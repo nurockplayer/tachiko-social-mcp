@@ -24,7 +24,7 @@ Open-thread parsing has synthetic fixture coverage.
 
 ## Limitations
 
-- An unread inbox row produces one preview-only suggestion until the row is observed as read. Updates while it stays unread belong to the same signal, including identical previews. A signal describes unread activity and carries no message count.
+- An unread inbox row produces one preview-only suggestion until the row is observed as read. Identical previews while it stays unread belong to the same signal; a different latest message retires the earlier suggestion and starts a new one. A row whose latest message is mine produces no suggestion and retires an open one. A signal describes unread activity and carries no message count.
 - Without an exposed thread ID, the extension tracks the rendered row for as long as Brave retains that DOM element. If Instagram recreates the row or the page reloads, a still-unread keyless row can produce a fresh suggestion. Keyless signals are separate from every stored chat.
 - Chat history comes from messages visible in an open `/direct/t/<id>/` thread and is stored by that ID. A preview suggestion uses only the preview and the contact profile when the row has a thread ID with a saved profile.
 
