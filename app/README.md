@@ -1,6 +1,6 @@
 # Tachiko Social hub
 
-Use Node 24 and pnpm. Install dependencies from the repository root.
+Use Node.js 24.24.0 or a newer Node 24 release, and pnpm. The exact development pin is in `app/.node-version`. Install dependencies from the repository root.
 
 ```sh
 pnpm -C app install --frozen-lockfile
@@ -33,7 +33,7 @@ curl http://127.0.0.1:3419/health
 
 To keep the hub running after login, install it as a LaunchAgent. The agent
 restarts the hub if it exits and logs to `~/Library/Logs/tachiko-social-hub.log`.
-Rerun `install` after changing the Node version or moving the repository.
+The plist records the physical Node executable. After upgrading Node, select it in your shell and rerun `install`; changing a version-manager alias alone does not update the existing LaunchAgent.
 
 ```sh
 app/scripts/launchagent.sh install
