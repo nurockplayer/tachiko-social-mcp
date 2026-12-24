@@ -1,6 +1,7 @@
 #!/bin/sh
 # Create the local certificate that build.sh signs axbridge with, so macOS permissions
 # survive rebuilds. The key stays in the login keychain and cannot be exported.
+# codesign accepts a self-signed certificate that is not trusted, so this changes no trust settings.
 set -eu
 
 name="axbridge local signing"
