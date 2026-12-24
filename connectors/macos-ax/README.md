@@ -9,9 +9,12 @@ checks permissions against the binary, not the terminal or launchd job that
 started it. In System Settings > Privacy & Security, add
 `connectors/macos-ax/.build/release/axbridge` with the `+` button under
 Accessibility, Full Disk Access (Notification Center database) and, for the OCR
-fallback, Screen Recording. The build is ad-hoc signed, so after each rebuild
-remove and add the binary again in each list. Without Full Disk Access the
-Notification Center database reads as empty rather than failing.
+fallback, Screen Recording. Run `scripts/signing-identity.sh` once before
+building: it creates a self-signed certificate in the login keychain, and
+`build.sh` signs with it so the permissions survive rebuilds. macOS may ask to let
+`codesign` use the key; choose Always Allow. Without the certificate the build
+is ad-hoc signed, and after each rebuild you must remove and add the binary
+again in each list. Do the same once when switching to the certificate.
 
 ```sh
 tachi-run --host -- connectors/macos-ax/scripts/build.sh
