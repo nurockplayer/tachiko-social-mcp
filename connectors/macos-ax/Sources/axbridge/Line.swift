@@ -127,7 +127,7 @@ struct Line {
             guard buttons.count == rows.count else { continue }
 
             // Count all possible matches when AXTitle appends a preview. The window confirms the exact name.
-            return buttons.filter { $0.1 == name || $0.1.hasPrefix(name + ", ") }.map { $0.0 }
+            return buttons.filter { isLineChatTitle($0.1, name: name) }.map { $0.0 }
         }
         throw BridgeError("Cannot verify all LINE search results")
     }
@@ -144,42 +144,35 @@ struct Line {
         }
         guard let (main, search) = try searchField() ?? recover("LINE", read: searchField)
         else { throw BridgeError("LINE search field is unavailable") }
-        let scope: AXUIElement
+        var searchPane: AXUIElement?
         if verifyRecipient {
-            guard let searchPane: AXUIElement = search.attribute("AXParent")
+            guard let pane: AXUIElement = search.attribute("AXParent")
             else { throw BridgeError("Cannot verify LINE search results") }
-            scope = searchPane
+            searchPane = pane
             try main.perform("AXRaise", "Raise LINE search window")
             allowUIUpdate()
             guard let focused: AXUIElement = app.attribute("AXFocusedWindow"), CFEqual(focused, main)
             else { throw BridgeError("LINE search window did not take focus") }
-        } else {
-            scope = main
         }
         let previous = search.value
         let result: Result<AXUIElement, Error> = Result {
-            if verifyRecipient, !previous.isEmpty, previous != name {
+            if let searchPane, !previous.isEmpty, previous != name {
                 try search.set("AXValue", "" as CFString, "Clear previous LINE search")
                 allowUIUpdate(0.7)
-                guard !scope.children.contains(where: { $0.role == "AXGroup" })
+                guard !searchPane.children.contains(where: { $0.role == "AXGroup" })
                 else { throw BridgeError("LINE did not clear previous search results") }
             }
             try search.set("AXValue", name as CFString, "Search LINE chats")
             let hits: [AXUIElement]
-            if verifyRecipient {
-                do {
-                    hits = try verifiedSearchHits(name, field: search)
-                } catch {
-                    // Qt sometimes leaves a result row as an unresolved placeholder; typing the query
-                    // again makes LINE rebuild the rows. Verification itself stays unchanged.
-                    try search.set("AXValue", "" as CFString, "Clear LINE search")
-                    allowUIUpdate(0.7)
-                    try search.set("AXValue", name as CFString, "Search LINE chats again")
-                    hits = try verifiedSearchHits(name, field: search)
-                }
-            } else {
-                allowUIUpdate()
-                hits = scope.descendants().filter { $0.role == "AXButton" && $0.title == name }
+            do {
+                hits = try verifiedSearchHits(name, field: search)
+            } catch {
+                // Qt sometimes leaves a result row as an unresolved placeholder; typing the query
+                // again makes LINE rebuild the rows. Verification itself stays unchanged.
+                try search.set("AXValue", "" as CFString, "Clear LINE search")
+                allowUIUpdate(0.7)
+                try search.set("AXValue", name as CFString, "Search LINE chats again")
+                hits = try verifiedSearchHits(name, field: search)
             }
             if hits.count > 1 { throw BridgeError("LINE search returned multiple chats with that name") }
             guard let hit = hits.first

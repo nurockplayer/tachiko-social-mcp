@@ -32,6 +32,11 @@ struct LineMessage: Encodable, Equatable {
 
 private let separator = ", "
 
+/// LINE chat rows are titled with the name alone or with ", preview, time" appended.
+func isLineChatTitle(_ title: String, name: String) -> Bool {
+    title == name || title.hasPrefix(name + separator)
+}
+
 func parseLineChat(_ title: String) -> LineChat? {
     var parts = title.components(separatedBy: separator)
     guard let name = parts.first, !name.isEmpty else { return nil }
