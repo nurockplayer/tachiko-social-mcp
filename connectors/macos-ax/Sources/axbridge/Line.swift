@@ -105,14 +105,46 @@ struct Line {
         return chats
     }
 
-    private func verifiedSearchHits(_ name: String, field: AXUIElement) throws -> [AXUIElement] {
+    /// A row title cannot tell "Project" with a preview from a chat named "Project, Tokyo", and opening
+    /// the wrong one marks it read. LINE matches punctuation literally, so only the latter matches "Project,".
+    private func rejectLongerNames(than name: String, field: AXUIElement) throws {
+        let query = name + ","
+        try field.set("AXValue", query as CFString, "Search LINE chats with longer names")
+        var problem: String?
+        // Results load late and look empty until then, so an empty result must last through every check.
+        for _ in 0..<5 {
+            allowUIUpdate(0.4)
+            guard let pane: AXUIElement = field.attribute("AXParent") else { problem = "no pane"; continue }
+            let children = pane.children.map { child -> (AXUIElement, String) in
+                _ = child.title // Resolves Qt placeholders.
+                return (child, child.role)
+            }
+            let roles = children.map(\.1)
+            // LINE replaces the result rows with a text label when nothing matches.
+            let resolved = roles.contains("AXStaticText") || !roles.contains("")
+            problem = field.value == query && resolved ? nil : roles.joined(separator: " ")
+            let hasRows = children.contains {
+                $0.1 == "AXList" && !(($0.0.attribute("AXRows") as [AXUIElement]?) ?? $0.0.children).isEmpty
+            }
+            guard problem == nil, hasRows else { continue }
+            guard let hits = try? verifiedSearchHits(name, query: query, field: field) else {
+                problem = roles.joined(separator: " ")
+                continue
+            }
+            guard hits.isEmpty else { throw BridgeError("Another LINE chat name starts with that name and a comma") }
+        }
+        if let problem { throw BridgeError("Cannot rule out LINE chats with longer names (\(problem))") }
+    }
+
+    private func verifiedSearchHits(_ name: String, query: String? = nil,
+                                    field: AXUIElement) throws -> [AXUIElement] {
         for attempt in 0..<3 {
             allowUIUpdate(attempt == 0 ? 0.7 : 0.35)
             guard let pane: AXUIElement = field.attribute("AXParent") else { continue }
             let children = pane.children.map { ($0, $0.role) }
             let lists = children.filter { $0.1 == "AXList" }
             // The group appears when LINE replaces the normal chat list with search results.
-            guard field.value == name, children.contains(where: { $0.1 == "AXGroup" }),
+            guard field.value == query ?? name, children.contains(where: { $0.1 == "AXGroup" }),
                   children.allSatisfy({ !$0.1.isEmpty }), lists.count == 1, let list = lists.first?.0,
                   let rows: [AXUIElement] = list.attribute("AXRows") else { continue }
 
@@ -162,6 +194,7 @@ struct Line {
                 guard !searchPane.children.contains(where: { $0.role == "AXGroup" })
                 else { throw BridgeError("LINE did not clear previous search results") }
             }
+            if !verifyRecipient { try rejectLongerNames(than: name, field: search) }
             try search.set("AXValue", name as CFString, "Search LINE chats")
             let hits: [AXUIElement]
             do {
