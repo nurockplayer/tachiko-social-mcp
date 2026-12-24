@@ -3,8 +3,22 @@ set -eu
 
 package=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 developer=$(xcode-select -p)
+
+# A fixed certificate keeps the macOS permissions valid across rebuilds; see signing-identity.sh.
+sign() {
+    identity="axbridge local signing"
+    if security find-certificate -c "$identity" >/dev/null 2>&1; then
+        codesign --force --sign "$identity" --identifier local.tachiko-social.axbridge \
+            "$package/.build/release/axbridge"
+    else
+        echo "Ad-hoc signed: permissions must be granted again. Run signing-identity.sh to avoid this." >&2
+    fi
+}
+
 if [ "$developer" != /Library/Developer/CommandLineTools ]; then
-    exec nice -n 15 swift build -c release --package-path "$package" "$@"
+    nice -n 15 swift build -c release --package-path "$package" "$@"
+    sign
+    exit
 fi
 
 pm="$developer/usr/lib/swift/pm"
@@ -22,3 +36,4 @@ SWIFTPM_CUSTOM_LIBS_DIR="$scratch" nice -n 15 swift build -c release --package-p
     --build-system native --jobs 1 \
     -Xswiftc "-F$frameworks" -Xlinker "-F$frameworks" \
     -Xlinker -rpath -Xlinker "$frameworks" "$@"
+sign
