@@ -161,7 +161,8 @@ struct Line {
                       button.role == "AXButton" else { return nil }
                 return (button, title)
             }
-            guard buttons.count == rows.count else { continue }
+            // For a longer-name query, an empty list can mean LINE is still loading. Only its label means no results.
+            guard buttons.count == rows.count, query == nil || !rows.isEmpty else { continue }
 
             // Count all possible matches when AXTitle appends a preview. The window confirms the exact name.
             return buttons.filter { isLineChatTitle($0.1, name: name) }.map { $0.0 }
