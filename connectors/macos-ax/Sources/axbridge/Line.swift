@@ -120,18 +120,23 @@ struct Line {
                 return (child, child.role)
             }
             let roles = children.map(\.1)
-            // LINE replaces the result rows with a text label when nothing matches.
-            let resolved = roles.contains("AXStaticText") || !roles.contains("")
-            problem = field.value == query && resolved ? nil : roles.joined(separator: " ")
+            problem = roles.joined(separator: " ")
+            guard field.value == query else { continue }
             let hasRows = children.contains {
                 $0.1 == "AXList" && !(($0.0.attribute("AXRows") as [AXUIElement]?) ?? $0.0.children).isEmpty
             }
-            guard problem == nil, hasRows else { continue }
-            guard let hits = try? verifiedSearchHits(name, query: query, field: field) else {
-                problem = roles.joined(separator: " ")
-                continue
+            if hasRows {
+                guard let hits = try? verifiedSearchHits(name, query: query, field: field) else { continue }
+                guard hits.isEmpty else {
+                    throw BridgeError("Another LINE chat name starts with that name and a comma")
+                }
+                problem = nil
+            } else if let width = field.frame?.width, children.contains(where: {
+                $0.1 == "AXStaticText" && ($0.0.frame?.width ?? 0) >= width
+            }) {
+                // LINE replaces the rows with a label across the pane when nothing matches. The ad label is narrow.
+                problem = nil
             }
-            guard hits.isEmpty else { throw BridgeError("Another LINE chat name starts with that name and a comma") }
         }
         if let problem { throw BridgeError("Cannot rule out LINE chats with longer names (\(problem))") }
     }
