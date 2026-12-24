@@ -14,6 +14,12 @@ struct ParserTests {
                 LineChat(name: "Example Group", preview: "", time: "", unread: 0))
     }
 
+    @Test func ChatTitleMatchesNameWithOrWithoutPreview() {
+        #expect(isLineChatTitle("Example Group", name: "Example Group"))
+        #expect(isLineChatTitle("Example Group, hello, 9:34 AM", name: "Example Group"))
+        #expect(!isLineChatTitle("Example Group 2, hello, 9:34 AM", name: "Example Group"))
+    }
+
     @Test func MessagesPreserveOrderDatesAndCommas() {
         let rows = [
             "An opening line, 8:12 AM",
